@@ -1302,6 +1302,10 @@ export class ProductsService {
     input: { name?: string; description?: string; categoryId?: string; sku?: string; gtin?: string },
   ): Promise<{ product: Product; squareSynced: boolean }> {
     const isText = (value: unknown) => typeof value === 'string';
+    // assertFieldTypes lets null through; here null is not "clear" (that is ''), so it is refused.
+    if (Object.values(input).some((value) => value === null)) {
+      throw new BadRequestException("Un campo vacío se manda como ''; null no es válido");
+    }
     assertFieldTypes([
       [input.name, isText, 'El nombre debe ser texto'],
       [input.description, isText, 'La descripción debe ser texto'],
