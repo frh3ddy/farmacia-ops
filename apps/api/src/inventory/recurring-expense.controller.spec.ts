@@ -175,6 +175,31 @@ describe('RecurringExpenseController upcoming', () => {
     });
   });
 
+  test("the month's pending bills, as the P&L lists them (#24)", async () => {
+    const pendingExpenses = { total: '8000', count: 1, items: [{ id: 'r1:2026-12-01' }], payrollUnavailable: false };
+    const service = { pending: vi.fn().mockResolvedValue(pendingExpenses) };
+    const labor = { getShiftsByPerson: vi.fn().mockResolvedValue([]) };
+    const controller = new RecurringExpenseController(service as any, labor as any);
+
+    const response = await controller.pending(requestAs('MANAGER'), undefined, undefined, '2026-12-01', '2026-12-31');
+    const { locationId, startDay, endDay, staff } = service.pending.mock.calls[0][0];
+    await staff('2026-12-01', '2026-12-07');
+
+    assert({
+      given: 'a manager asking for December without a store',
+      should: "read their own store's December and return the P&L's pendingExpenses as is",
+      actual: [locationId, startDay, endDay, labor.getShiftsByPerson.mock.calls, response],
+      expected: ['centro', '2026-12-01', '2026-12-31', [['2026-12-01', '2026-12-07']], { success: true, data: pendingExpenses }],
+    });
+
+    assert({
+      given: 'a manager asking for general',
+      should: 'refuse it (another store is refused by LocationGuard on the controller, as for /upcoming)',
+      actual: await outcome(controller.pending(requestAs('MANAGER'), undefined, 'general')),
+      expected: 'Solo el dueño o el contador pueden ver gastos generales',
+    });
+  });
+
   test('paying an occurrence', async () => {
     const booked = { id: 'x1', locationId: 'norte', amount: { toString: () => '100.5' } };
     const pay = vi.fn(async (_id: string, _body: unknown, ctx: any) => {
