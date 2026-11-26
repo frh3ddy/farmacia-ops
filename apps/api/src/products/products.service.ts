@@ -1327,18 +1327,19 @@ export class ProductsService {
     if (categoryId && !(await this.prisma.category.findUnique({ where: { id: categoryId } }))) {
       throw new BadRequestException('La categoría no existe');
     }
-    if (sku) {
-      const owner = await this.prisma.product.findUnique({ where: { sku } });
-      if (owner && owner.id !== productId) {
-        throw new ConflictException({
-          success: false,
-          code: 'SKU_TAKEN',
-          message: `Ya existe un producto con el SKU "${sku}": ${owner.name}`,
-          productId: owner.id,
-          productName: owner.name,
-        });
-      }
-    }
+    const skuTaken = async () => {
+      const owner = sku ? await this.prisma.product.findUnique({ where: { sku } }) : null;
+      if (!owner || owner.id === productId) return null;
+      return new ConflictException({
+        success: false,
+        code: 'SKU_TAKEN',
+        message: `Ya existe un producto con el SKU "${sku}": ${owner.name}`,
+        productId: owner.id,
+        productName: owner.name,
+      });
+    };
+    const taken = await skuTaken();
+    if (taken) throw taken;
 
     // Square gets only what changed. Yastás service items and unsynced products stay in the app.
     const toSquare: { name?: string; description?: string | null; sku?: string | null; upc?: string | null } = {};
@@ -1359,17 +1360,22 @@ export class ProductsService {
       }
     }
 
-    const updated = await this.prisma.product.update({
-      where: { id: productId },
-      data: {
-        ...(name !== undefined && { name, ...(product.medicationDefinitionId && { manualName: name }) }),
-        ...(description !== undefined && { squareDescription: description }),
-        ...(categoryId !== undefined && { categoryId }),
-        ...(sku !== undefined && { sku }),
-        ...(gtin !== undefined && { gtin }),
-      },
-    });
-    return { product: updated, squareSynced };
+    try {
+      const updated = await this.prisma.product.update({
+        where: { id: productId },
+        data: {
+          ...(name !== undefined && { name, ...(product.medicationDefinitionId && { manualName: name }) }),
+          ...(description !== undefined && { squareDescription: description }),
+          ...(categoryId !== undefined && { categoryId }),
+          ...(sku !== undefined && { sku }),
+          ...(gtin !== undefined && { gtin }),
+        },
+      });
+      return { product: updated, squareSynced };
+    } catch (error) {
+      // Another edit took the SKU after the check above.
+      throw (isUniqueViolation(error) && (await skuTaken())) || error;
+    }
   }
 
   /**
