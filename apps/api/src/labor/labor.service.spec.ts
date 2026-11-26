@@ -323,3 +323,23 @@ describe('LaborService.getShiftsByPerson', () => {
     });
   });
 });
+
+describe('LaborService.teamMemberDirectory (#14)', () => {
+  test('every member by id and name, or null when Square fails', async () => {
+    const search = vi.fn().mockResolvedValue({ teamMembers: [
+      { id: 'ana', givenName: 'Ana', familyName: 'López', status: 'ACTIVE' },
+      { id: 'beto', givenName: 'Beto', status: 'INACTIVE' },
+    ] });
+    const service = new LaborService({} as any);
+    service['squareClient'] = { teamMembers: { search } } as any;
+    const listed = await service.teamMemberDirectory();
+    search.mockRejectedValue(new Error('Square 502'));
+
+    assert({
+      given: 'an active and an inactive member, then Square failing',
+      should: 'name both (a link may point to someone who left), then answer null instead of failing',
+      actual: [listed, await service.teamMemberDirectory()],
+      expected: [[{ id: 'ana', fullName: 'Ana López' }, { id: 'beto', fullName: 'Beto' }], null],
+    });
+  });
+});
