@@ -412,7 +412,7 @@ export class EmployeeController {
 
     if (!targetAssignment) {
       throw new HttpException(
-        { success: false, message: 'Employee not found at this location' },
+        { success: false, message: 'Ese empleado no trabaja en esta sucursal' },
         HttpStatus.NOT_FOUND
       );
     }
