@@ -28,6 +28,10 @@ export class RecurringExpenseController {
       today: businessDay(new Date()),
       days: horizon,
       staff: (from, to) => this.labor.getShiftsByPerson(from, to),
+      // A payroll person's other stores: only those this caller could also pay (pay with includeOtherStores checks the same).
+      canAccess: (id) => {
+        try { assertLocationAccess(req, id); return true; } catch { return false; }
+      },
     });
     return { success: true, data, payrollUnavailable };
   }
