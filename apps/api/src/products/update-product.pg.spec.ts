@@ -161,6 +161,23 @@ describe('ProductsService.updateProduct (Postgres)', () => {
     });
   });
 
+  test('a SKU another edit takes meanwhile', async () => {
+    const { products, update } = productsWithSquare();
+    const product = await newProduct({ sku: 'MINE-2' });
+    update.mockImplementation(async () => {
+      await prisma.product.create({ data: { name: 'Llegó primero', sku: 'RACED' } });
+    });
+    const error = await attempt(products.updateProduct(product.id, { sku: 'RACED' }));
+    const saved = await reload(product.id);
+
+    assert({
+      given: 'another product takes the SKU after the check, while Square saves',
+      should: 'answer 409 SKU_TAKEN instead of a server error, and keep the old SKU here',
+      actual: [error.status, (error.response as { code?: string })?.code, saved.sku],
+      expected: [409, 'SKU_TAKEN', 'MINE-2'],
+    });
+  });
+
   test('its own SKU again', async () => {
     const { products } = productsWithSquare();
     const product = await newProduct({ sku: 'KEEP' });
