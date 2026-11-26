@@ -129,3 +129,20 @@ describe('LaborController.listTeamMembers store scope', () => {
     });
   });
 });
+
+describe('LaborController accountant scope', () => {
+  test('no store named', async () => {
+    const getPayrollSummary = vi.fn().mockResolvedValue({});
+    const controller = new LaborController({ getPayrollSummary } as any);
+    const here = { locationId: 'lolita', role: 'ACCOUNTANT', isActive: true };
+    const req = { currentLocation: here, accessibleLocations: [here] } as any;
+    await controller.getPayrollSummary(req, 'tm-1', '2026-10-19', '2026-10-25');
+    await controller.getPayrollSummary(req, 'tm-1', '2026-10-19', '2026-10-25', undefined, 'lolita');
+    assert({
+      given: 'the accountant asking for payroll-summary without a store, then naming theirs',
+      should: 'give every store (C5, Fredy 2026-11-25), then only the one named',
+      actual: getPayrollSummary.mock.calls.map((c) => c[1].locationId),
+      expected: [undefined, 'lolita'],
+    });
+  });
+});
