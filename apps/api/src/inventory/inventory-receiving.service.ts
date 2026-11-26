@@ -505,7 +505,7 @@ export class InventoryReceivingService {
       },
       bySupplier: bySupplier.map(s => ({
         supplierId: s.supplierId,
-        supplierName: s.supplierId ? supplierMap.get(s.supplierId) || 'Unknown' : 'No Supplier',
+        supplierName: s.supplierId ? supplierMap.get(s.supplierId) || 'Proveedor desconocido' : 'Sin proveedor',
         receivingCount: s._count.id,
         totalQuantity: s._sum.quantity || 0,
         totalCost: s._sum.totalCost?.toString() || '0',

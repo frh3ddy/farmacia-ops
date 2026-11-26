@@ -25,6 +25,11 @@ interface COGSReport {
     grossMarginPercent: string;
     totalUnitsSold: number;
     totalSales: number;
+    /**
+     * Sales the product lines leave out: custom amounts, a discount on the whole
+     * sale, and refunds with no product. totalRevenue + this = the P&L's net sales.
+     */
+    unmatchedCustomRevenue: string;
   };
   byProduct: Array<{
     productId: string;
@@ -153,6 +158,7 @@ export class InventoryReportsService {
       where: { ...(period.locationId && { sale: { locationId: period.locationId } }), ...(returnedAt && { returnedAt }) },
       select: {
         returnedAt: true,
+        revenue: true,
         items: { select: { quantity: true, revenue: true, cost: true, saleItem: { select: { productId: true, product: { select: product } } } } },
       },
     });
@@ -228,7 +234,7 @@ export class InventoryReportsService {
           productName: item.product.name,
           sku: item.product.sku,
           categoryId: item.product.categoryId,
-          categoryName: item.product.category?.name || 'Uncategorized',
+          categoryName: item.product.category?.name || 'Sin categoría',
           unitsSold: units,
           totalCost: itemCost,
           totalRevenue: itemRevenue,
@@ -244,6 +250,11 @@ export class InventoryReportsService {
     const grossMarginPercent = totalRevenue.gt(0)
       ? grossProfit.div(totalRevenue).mul(100)
       : new Prisma.Decimal(0);
+    // What the P&L counts (sale totals less every refund) and the lines above don't.
+    const netSales = sales
+      .reduce((sum, sale) => sum.add(sale.totalRevenue), new Prisma.Decimal(0))
+      .sub(returns.reduce((sum, r) => sum.add(r.revenue), new Prisma.Decimal(0)));
+    const unmatchedCustomRevenue = netSales.sub(totalRevenue);
 
     // Build by-product list
     const byProduct = Array.from(productMap.values())
@@ -310,6 +321,7 @@ export class InventoryReportsService {
         grossMarginPercent: grossMarginPercent.toFixed(2),
         totalUnitsSold,
         totalSales: sales.length,
+        unmatchedCustomRevenue: unmatchedCustomRevenue.toString(),
       },
       byProduct,
       byCategory,
@@ -677,6 +689,8 @@ export class InventoryReportsService {
       count: number;
       totalQuantity: number;
       totalCost: Prisma.Decimal;
+      lossCost: Prisma.Decimal;
+      gainCost: Prisma.Decimal;
     }>();
 
     // Group by product
@@ -690,20 +704,15 @@ export class InventoryReportsService {
     }>();
 
     for (const adj of adjustments) {
-      // By type aggregation
-      const existing = byType.get(adj.type);
-      if (existing) {
-        existing.count++;
-        existing.totalQuantity += Math.abs(adj.quantity);
-        existing.totalCost = existing.totalCost.add(adj.totalCost);
-      } else {
-        byType.set(adj.type, {
-          type: adj.type,
-          count: 1,
-          totalQuantity: Math.abs(adj.quantity),
-          totalCost: adj.totalCost,
-        });
-      }
+      // By type aggregation: losses and gains kept apart (a recount can go both ways)
+      const zero = new Prisma.Decimal(0);
+      const existing = byType.get(adj.type) ?? { type: adj.type, count: 0, totalQuantity: 0, totalCost: zero, lossCost: zero, gainCost: zero };
+      existing.count++;
+      existing.totalQuantity += Math.abs(adj.quantity);
+      existing.totalCost = existing.totalCost.add(adj.totalCost);
+      if (adj.quantity < 0) existing.lossCost = existing.lossCost.add(adj.totalCost);
+      else existing.gainCost = existing.gainCost.add(adj.totalCost);
+      byType.set(adj.type, existing);
 
       // By product aggregation
       const productEntry = byProduct.get(adj.productId);
@@ -736,6 +745,13 @@ export class InventoryReportsService {
       .filter(a => a.quantity > 0)
       .reduce((sum, a) => sum.add(a.totalCost), new Prisma.Decimal(0));
 
+    // The P&L's merma: every loss here, less only the gains that undo one
+    // (found, recounted up). Returns and sale covers are gains, not recoveries.
+    const recovered = adjustments
+      .filter(a => a.quantity > 0 && SHRINKAGE_RECOVERY_TYPES.includes(a.type))
+      .reduce((sum, a) => sum.add(a.totalCost), new Prisma.Decimal(0));
+    const shrinkage = totalLoss.sub(recovered);
+
     this.logger.log(`[ADJUSTMENT_REPORT] Summary - totalAdjustments: ${adjustments.length}, totalLoss: ${totalLoss.toString()}, totalGain: ${totalGain.toString()}, netImpact: ${totalGain.sub(totalLoss).toString()}`);
 
     return {
@@ -746,12 +762,16 @@ export class InventoryReportsService {
         totalLoss: totalLoss.toString(),
         totalGain: totalGain.toString(),
         netImpact: totalGain.sub(totalLoss).toString(),
+        recovered: recovered.toString(),
+        shrinkage: shrinkage.toString(),
       },
       byType: Array.from(byType.values()).map(t => ({
         type: t.type,
         count: t.count,
         totalQuantity: t.totalQuantity,
         totalCost: t.totalCost.toString(),
+        lossCost: t.lossCost.toString(),
+        gainCost: t.gainCost.toString(),
       })),
       byProduct: Array.from(byProduct.values())
         .map(p => ({
@@ -822,7 +842,7 @@ export class InventoryReportsService {
       } else {
         bySupplier.set(supplierKey, {
           supplierId: rec.supplierId,
-          supplierName: rec.supplier?.name || 'No Supplier',
+          supplierName: rec.supplier?.name || 'Sin proveedor',
           count: 1,
           totalQuantity: rec.quantity,
           totalCost: rec.totalCost,
