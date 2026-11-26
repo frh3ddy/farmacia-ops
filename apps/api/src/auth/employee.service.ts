@@ -17,12 +17,14 @@ interface CreateEmployeeInput {
   locationId: string;
   role: EmployeeRole;
   createdBy?: string;
+  squareTeamMemberId?: string | null; // their Square team member (owner only)
 }
 
 interface UpdateEmployeeInput {
   name?: string;
   email?: string;
   isActive?: boolean;
+  squareTeamMemberId?: string | null; // null unlinks; left out keeps it
 }
 
 interface SetPINInput {
@@ -59,6 +61,7 @@ export class EmployeeService {
 
   async createEmployee(input: CreateEmployeeInput) {
     const { name, email, password, pin, locationId, role, createdBy } = input;
+    const squareTeamMemberId = input.squareTeamMemberId || null;
 
     // Verify location exists
     const location = await this.prisma.location.findUnique({
@@ -92,6 +95,7 @@ export class EmployeeService {
       // Check if PIN is unique within the location
       await this.checkPINUniqueness(pin, locationId);
     }
+    await this.assertTeamMemberFree(squareTeamMemberId);
 
     // Hash password if provided (for OWNER/MANAGER who can activate devices)
     let passwordHash = null;
@@ -122,6 +126,7 @@ export class EmployeeService {
         pin: pinHash,
         pinSalt,
         createdBy,
+        squareTeamMemberId,
         assignments: {
           create: {
             locationId,
@@ -157,6 +162,7 @@ export class EmployeeService {
       hasPIN: !!employee.pin,
       hasPassword: !!employee.passwordHash,
       createdAt: employee.createdAt,
+      squareTeamMemberId: employee.squareTeamMemberId,
       assignments: employee.assignments.map(a => ({
         locationId: a.locationId,
         locationName: a.location.name,
@@ -195,12 +201,17 @@ export class EmployeeService {
       }
     }
 
+    // '' unlinks like null
+    const squareTeamMemberId = input.squareTeamMemberId === undefined ? undefined : input.squareTeamMemberId || null;
+    if (squareTeamMemberId !== employee.squareTeamMemberId) await this.assertTeamMemberFree(squareTeamMemberId ?? null, employeeId);
+
     const updated = await this.prisma.employee.update({
       where: { id: employeeId },
       data: {
         name: input.name,
         email: input.email,
         isActive: input.isActive,
+        squareTeamMemberId,
       },
       include: {
         assignments: {
@@ -228,6 +239,7 @@ export class EmployeeService {
       isActive: updated.isActive,
       hasPIN: !!updated.pin,
       hasPassword: !!updated.passwordHash,
+      squareTeamMemberId: updated.squareTeamMemberId,
       assignments: updated.assignments.map(a => ({
         locationId: a.locationId,
         locationName: a.location.name,
@@ -311,6 +323,7 @@ export class EmployeeService {
       hasPassword: !!employee.passwordHash,
       lastLoginAt: employee.lastLoginAt,
       createdAt: employee.createdAt,
+      squareTeamMemberId: employee.squareTeamMemberId,
       assignments: employee.assignments.map(a => ({
         id: a.id,
         locationId: a.locationId,
@@ -367,6 +380,7 @@ export class EmployeeService {
       isActive: e.isActive,
       hasPIN: !!e.pin,
       lastLoginAt: e.lastLoginAt,
+      squareTeamMemberId: e.squareTeamMemberId,
       assignments: e.assignments.map(a => ({
         locationId: a.locationId,
         locationName: a.location.name,
@@ -386,6 +400,24 @@ export class EmployeeService {
         HttpStatus.BAD_REQUEST
       );
     }
+  }
+
+  /** One employee per Square team member (the unique index backs this up in a race). */
+  private async assertTeamMemberFree(squareTeamMemberId: string | null, employeeId?: string) {
+    if (!squareTeamMemberId) return;
+    const holder = await this.prisma.employee.findUnique({ where: { squareTeamMemberId }, select: { id: true, name: true } });
+    if (holder && holder.id !== employeeId) {
+      throw new HttpException(
+        { success: false, message: `Ese miembro del equipo de Square ya está vinculado a ${holder.name}` },
+        HttpStatus.CONFLICT
+      );
+    }
+  }
+
+  /** Every team member some employee is linked to (so a suggestion never offers a taken one). */
+  async linkedSquareTeamMemberIds(): Promise<string[]> {
+    const rows = await this.prisma.employee.findMany({ where: { squareTeamMemberId: { not: null } }, select: { squareTeamMemberId: true } });
+    return rows.map((r) => r.squareTeamMemberId!);
   }
 
   private async checkPINUniqueness(pin: string, locationId: string, excludeEmployeeId?: string) {

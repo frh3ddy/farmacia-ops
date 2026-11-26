@@ -15,6 +15,7 @@ import {
 import { EmployeeService } from './employee.service';
 import { EmployeeRole } from '@prisma/client';
 import { AuthGuard, Roles, Public, GuardedRequest, RoleGuardedRequest } from './guards/auth.guard';
+import { LaborService } from '../labor/labor.service';
 
 // ============================================================================
 // DTOs
@@ -27,12 +28,14 @@ interface CreateEmployeeDto {
   pin?: string;
   locationId: string;
   role: EmployeeRole;
+  squareTeamMemberId?: string | null;
 }
 
 interface UpdateEmployeeDto {
   name?: string;
   email?: string;
   isActive?: boolean;
+  squareTeamMemberId?: string | null; // null unlinks
 }
 
 interface SetPINDto {
@@ -61,6 +64,9 @@ const ROLE_HIERARCHY: Record<EmployeeRole, number> = {
   CASHIER: 1,
 };
 
+/** A name for matching: lowercase, no accents, single spaces. */
+const nameKey = (name: string) => name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+
 // ============================================================================
 // Controller
 // ============================================================================
@@ -69,8 +75,29 @@ const ROLE_HIERARCHY: Record<EmployeeRole, number> = {
 @UseGuards(AuthGuard)
 export class EmployeeController {
   constructor(
-    private readonly employeeService: EmployeeService
+    private readonly employeeService: EmployeeService,
+    private readonly labor: LaborService,
   ) {}
+
+  /**
+   * Adds squareTeamMemberName (null when unlinked, or Square doesn't know the
+   * member or is down) and, for an unlinked employee, suggestedSquareTeamMember:
+   * the one member not linked to anyone whose name matches theirs exactly
+   * (case and accents aside), else null.
+   */
+  private async withTeamMembers<T extends { name: string; squareTeamMemberId: string | null }>(employees: T[]) {
+    const [directory, linked] = await Promise.all([this.labor.teamMemberDirectory(), this.employeeService.linkedSquareTeamMemberIds()]);
+    const members = directory ?? [];
+    const taken = new Set(linked);
+    return employees.map((e) => {
+      const matches = e.squareTeamMemberId ? [] : members.filter((m) => !taken.has(m.id) && nameKey(m.fullName) === nameKey(e.name));
+      return {
+        ...e,
+        squareTeamMemberName: members.find((m) => m.id === e.squareTeamMemberId)?.fullName ?? null,
+        suggestedSquareTeamMember: matches.length === 1 ? matches[0] : null,
+      };
+    });
+  }
 
   // --------------------------------------------------------------------------
   // Create Employee
@@ -117,6 +144,7 @@ export class EmployeeController {
       locationId: body.locationId,
       role: body.role,
       createdBy: currentEmployee.id,
+      squareTeamMemberId: body.squareTeamMemberId,
     });
 
     return {
@@ -135,10 +163,11 @@ export class EmployeeController {
     @Param('id') employeeId: string
   ) {
     const employee = await this.employeeService.getEmployee(employeeId);
+    const [named] = await this.withTeamMembers([employee]);
 
     return {
       success: true,
-      data: employee,
+      data: named,
     };
   }
 
@@ -170,7 +199,7 @@ export class EmployeeController {
     return {
       success: true,
       count: employees.length,
-      data: employees,
+      data: await this.withTeamMembers(employees),
     };
   }
 

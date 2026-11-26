@@ -314,6 +314,22 @@ export class LaborService {
     }
   }
 
+  /**
+   * Every Square team member, active or not (a link may point to someone who
+   * left), by id and full name. Null when Square fails, so the employee screens
+   * still load without names.
+   */
+  async teamMemberDirectory(): Promise<{ id: string; fullName: string }[] | null> {
+    try {
+      // ponytail: one page of 200, as getShiftsByPerson.
+      const { teamMembers = [] } = await this.getSquareClient().teamMembers.search({ limit: 200 });
+      return teamMembers.map((m) => ({ id: m.id!, fullName: [m.givenName, m.familyName].filter(Boolean).join(' ').trim() }));
+    } catch (error) {
+      this.logger.error('[LABOR] Failed to read the team member directory', error);
+      return null;
+    }
+  }
+
   /** Who is clocked in now (open timecards) at one store of ours, or at all of them. */
   async getActiveShifts(locationId?: string) {
     const locations = await this.prisma.location.findMany({ select: { id: true, squareId: true, name: true } });
