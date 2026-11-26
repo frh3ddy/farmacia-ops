@@ -186,9 +186,16 @@ export function assertLocationAccess(request: LocationAccess, locationId: string
  */
 /** Whether the reader is a cashier at the store being read (an owner never is). */
 export function isCashierAt(request: LocationAccess, locationId?: string): boolean {
-  if (request.currentLocation?.role === 'OWNER') return false;
-  const role = request.accessibleLocations?.find((a) => a.locationId === locationId && a.isActive)?.role ?? request.currentLocation?.role;
-  return role === 'CASHIER';
+  return roleAt(request, locationId) === 'CASHIER';
+}
+
+/**
+ * The reader's role at the store being read: OWNER everywhere for an owner, else
+ * their active assignment there, else (no store named) their current role.
+ */
+export function roleAt(request: LocationAccess, locationId?: string): EmployeeRole | undefined {
+  if (request.currentLocation?.role === 'OWNER') return 'OWNER';
+  return request.accessibleLocations?.find((a) => a.locationId === locationId && a.isActive)?.role ?? request.currentLocation?.role;
 }
 
 export function scopedLocationId(request: LocationAccess, locationId?: string): string | undefined {
