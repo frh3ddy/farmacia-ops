@@ -17,7 +17,7 @@ async function unlock(role: string, target: string, self = 'me') {
   };
   const here = { locationId: 'centro', role, isActive: true };
   const req = { employee: { id: self }, currentLocation: here, accessibleLocations: [here] } as any; // fixture: only the fields the controller reads
-  return new EmployeeController(service as any).resetPINLockout(target, req).then(
+  return new EmployeeController(service as any, {} as any).resetPINLockout(target, req).then(
     () => (service.resetPINLockout.mock.calls.length ? 'reset' : 'not reset'),
     (e) => e.getStatus?.(),
   );
@@ -48,7 +48,7 @@ describe('EmployeeController.resetPINLockout messages', () => {
     const service = { getEmployee: vi.fn().mockResolvedValue(people.caro), resetPINLockout: vi.fn() };
     const here = { locationId: 'centro', role: 'MANAGER', isActive: true };
     const req = { employee: { id: 'me' }, currentLocation: here, accessibleLocations: [here] } as any; // fixture: only the fields the controller reads
-    const message = await new EmployeeController(service as any).resetPINLockout('caro', req).catch((e) => e.response?.message);
+    const message = await new EmployeeController(service as any, {} as any).resetPINLockout('caro', req).catch((e) => e.response?.message);
 
     assert({
       given: 'a Centro manager unlocking a Norte-only cashier',
