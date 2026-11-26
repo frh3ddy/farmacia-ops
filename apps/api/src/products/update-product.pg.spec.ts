@@ -40,7 +40,7 @@ function productsWithSquare(refuse = false) {
 }
 
 const reload = (id: string) => prisma.product.findUniqueOrThrow({ where: { id } });
-const attempt = (p: Promise<unknown>) =>
+const attempt = (p: Promise<unknown>): Promise<{ status: number; message?: string; response?: unknown }> =>
   p.then(
     () => ({ status: 200 }),
     (e: any) => ({ status: e.status, message: e.message, response: e.getResponse?.() }),
@@ -97,7 +97,9 @@ describe('ProductsService.updateProduct (Postgres)', () => {
 
   test('a medication keeps its edited name', async () => {
     const { products } = productsWithSquare();
-    const definition = await prisma.medicationDefinition.create({ data: { form: 'TABLET' } as any });
+    const definition = await prisma.medicationDefinition.create({
+      data: { name: 'Paracetamol 500 mg tablet', form: 'TABLET', route: 'ORAL', strength: '500 mg' },
+    });
     const product = await newProduct({ medicationDefinitionId: definition.id });
     await products.updateProduct(product.id, { name: 'Marca Propia 10 mg' });
     const saved = await reload(product.id);

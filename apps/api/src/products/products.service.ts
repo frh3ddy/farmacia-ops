@@ -1,10 +1,10 @@
-import { Injectable, Logger, BadRequestException, BadGatewayException, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, BadRequestException, BadGatewayException, ConflictException, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { Square, SquareClient } from 'square';
 import { findSquareVariationId, isSquareMapping, preferredMapping } from '../inventory/square-sync';
 import { assertCutOver } from '../inventory/cutover-gate';
 import { createSquareClient } from '../square/square-client';
-import { Prisma, PackagingType, PharmaceuticalForm, AdministrationRoute } from '@prisma/client';
+import { Prisma, PackagingType, PharmaceuticalForm, AdministrationRoute, Product } from '@prisma/client';
 import { findOrCreateActiveIngredient, findOrCreateMedicationDefinition } from './medication-definition';
 import { findOrCreateLaboratory } from './laboratory';
 import { randomUUID } from 'crypto';
@@ -1289,6 +1289,87 @@ export class ProductsService {
       object: { ...object, itemData: { ...itemData, variations } },
     });
     this.logger.log(`[PRODUCT] Updated Square item ${parentItemId} (via variations ${variationIds.join(', ')})`);
+  }
+
+  /**
+   * Edits a product's name, description, category, SKU and barcode. `''` clears the
+   * optional ones; a field left out stays. Square is saved first, so when it refuses
+   * nothing changes here. Category is the app's own (Square has no id for it here).
+   * A medication's new name is kept as its manual name, so it is not derived again.
+   */
+  async updateProduct(
+    productId: string,
+    input: { name?: string; description?: string; categoryId?: string; sku?: string; gtin?: string },
+  ): Promise<{ product: Product; squareSynced: boolean }> {
+    const isText = (value: unknown) => typeof value === 'string';
+    assertFieldTypes([
+      [input.name, isText, 'El nombre debe ser texto'],
+      [input.description, isText, 'La descripción debe ser texto'],
+      [input.categoryId, isText, 'La categoría debe ser texto'],
+      [input.sku, isText, 'El SKU debe ser texto'],
+      [input.gtin, (v) => typeof v === 'string' && (!v.trim() || /^(\d{8}|\d{12,14})$/.test(v.trim())), 'El código de barras debe tener 8, 12, 13 o 14 dígitos'],
+    ]);
+    const sent = (['name', 'description', 'categoryId', 'sku', 'gtin'] as const).filter((key) => input[key] !== undefined);
+    if (sent.length === 0) throw new BadRequestException('No hay nada que cambiar');
+    const name = input.name?.trim();
+    if (name === '') throw new BadRequestException('El nombre no puede estar vacío');
+
+    const product = await this.prisma.product.findUnique({ where: { id: productId }, include: { catalogMappings: true } });
+    if (!product) throw new NotFoundException('Producto no encontrado');
+
+    // '' clears; a 0 before 13 digits is the same GTIN, and the register scans the 13.
+    const blankToNull = (value: string | undefined) => (value === undefined ? undefined : value.trim() || null);
+    const description = blankToNull(input.description);
+    const sku = blankToNull(input.sku);
+    const gtin = input.gtin === undefined ? undefined : input.gtin.trim().replace(/^0(\d{13})$/, '$1') || null;
+    const categoryId = blankToNull(input.categoryId);
+
+    if (categoryId && !(await this.prisma.category.findUnique({ where: { id: categoryId } }))) {
+      throw new BadRequestException('La categoría no existe');
+    }
+    if (sku) {
+      const owner = await this.prisma.product.findUnique({ where: { sku } });
+      if (owner && owner.id !== productId) {
+        throw new ConflictException({
+          success: false,
+          code: 'SKU_TAKEN',
+          message: `Ya existe un producto con el SKU "${sku}": ${owner.name}`,
+          productId: owner.id,
+          productName: owner.name,
+        });
+      }
+    }
+
+    // Square gets only what changed. Yastás service items and unsynced products stay in the app.
+    const toSquare: { name?: string; description?: string | null; sku?: string | null; upc?: string | null } = {};
+    if (name !== undefined && name !== product.name) toSquare.name = name;
+    if (description !== undefined && description !== product.squareDescription) toSquare.description = description;
+    if (sku !== undefined && sku !== product.sku) toSquare.sku = sku;
+    if (gtin !== undefined && gtin !== product.gtin) toSquare.upc = gtin;
+    const variationIds = product.tracksInventory
+      ? product.catalogMappings.map((m) => m.squareVariationId).filter((id) => !id.startsWith('local_'))
+      : [];
+    const squareSynced = variationIds.length > 0 && Object.keys(toSquare).length > 0;
+    if (squareSynced) {
+      try {
+        await this.updateItemInSquare(variationIds, toSquare);
+      } catch (error) {
+        this.logger.error(`[PRODUCT] Square refused the edit of ${productId}: ${error}`);
+        throw new BadGatewayException('No se pudo guardar en Square; no se cambió nada');
+      }
+    }
+
+    const updated = await this.prisma.product.update({
+      where: { id: productId },
+      data: {
+        ...(name !== undefined && { name, ...(product.medicationDefinitionId && { manualName: name }) }),
+        ...(description !== undefined && { squareDescription: description }),
+        ...(categoryId !== undefined && { categoryId }),
+        ...(sku !== undefined && { sku }),
+        ...(gtin !== undefined && { gtin }),
+      },
+    });
+    return { product: updated, squareSynced };
   }
 
   /**

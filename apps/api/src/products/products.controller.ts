@@ -29,6 +29,14 @@ import { PrismaService } from '../prisma/prisma.service';
 /** The create body: the service's input, with the location optional (defaults to the current one). */
 type CreateProductDto = Omit<CreateProductInput, 'locationId'> & { locationId?: string };
 
+interface UpdateProductDto {
+  name?: string;
+  description?: string;
+  categoryId?: string;
+  sku?: string;
+  gtin?: string;
+}
+
 interface UpdatePriceDto {
   sellingPrice: number;
   locationId?: string;
@@ -447,6 +455,20 @@ export class ProductsController {
     const targetLocationId = locationId || req.currentLocation?.locationId;
     const result = await this.productsService.getProduct(id, targetLocationId);
     return isCashierAt(req, targetLocationId) ? { ...result, data: withoutCosts(result.data) } : result;
+  }
+
+  /**
+   * Edit a product's name, description, category, SKU and barcode.
+   * PATCH /products/:id
+   * Roles: OWNER. `''` clears an optional field; a field left out stays.
+   * Saved in Square first: when it refuses, nothing changes (502).
+   * NOTE: After the `:id/...` routes, so `:id` does not catch them.
+   */
+  @Patch(':id')
+  @Roles('OWNER')
+  async updateProduct(@Param('id') id: string, @Body() body: UpdateProductDto) {
+    const { product, squareSynced } = await this.productsService.updateProduct(id, body ?? {});
+    return { success: true, data: { product, squareSynced } };
   }
 
   /**
