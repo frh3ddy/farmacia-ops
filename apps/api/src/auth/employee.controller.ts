@@ -248,31 +248,7 @@ export class EmployeeController {
     }
 
     // Employees can set their own PIN, or OWNER/MANAGER can set for others
-    if (employeeId !== currentEmployee.id) {
-      // Check if current user has permission to manage target employee
-      const targetEmployee = await this.employeeService.getEmployee(employeeId);
-      const targetAssignment = targetEmployee.assignments.find(
-        a => a.locationId === currentLocation.locationId && a.isActive
-      );
-
-      if (!targetAssignment) {
-        throw new HttpException(
-          { success: false, message: 'Employee not found at this location' },
-          HttpStatus.NOT_FOUND
-        );
-      }
-
-      // Can't set PIN for equal or higher role (unless OWNER)
-      if (
-        currentLocation.role !== 'OWNER' &&
-        ROLE_HIERARCHY[targetAssignment.role as EmployeeRole] >= ROLE_HIERARCHY[currentLocation.role as EmployeeRole]
-      ) {
-        throw new HttpException(
-          { success: false, message: 'No puedes administrar empleados con un rol igual o superior al tuyo' },
-          HttpStatus.FORBIDDEN
-        );
-      }
-    }
+    if (employeeId !== currentEmployee.id) await this.assertMayManage(employeeId, currentLocation);
 
     await this.employeeService.setPIN(
       { employeeId, pin: body.pin },
@@ -292,9 +268,14 @@ export class EmployeeController {
   @Roles('OWNER', 'MANAGER')
   async resetPINLockout(
     @Param('id') employeeId: string,
-    @Req() req: GuardedRequest
+    @Req() req: RoleGuardedRequest
   ) {
     const currentEmployee = req.employee;
+
+    // Same rule as setting a PIN; the owner may unlock anyone, at any store.
+    if (req.currentLocation.role !== 'OWNER' && employeeId !== currentEmployee.id) {
+      await this.assertMayManage(employeeId, req.currentLocation);
+    }
 
     await this.employeeService.resetPINLockout(employeeId, currentEmployee.id);
 
@@ -417,6 +398,34 @@ export class EmployeeController {
       success: true,
       message: 'Location assignment removed',
     };
+  }
+
+  /**
+   * Throws unless the target is active at the session's store (404) with a lower
+   * role than the session's there (403; the owner may manage any role).
+   */
+  private async assertMayManage(employeeId: string, currentLocation: RoleGuardedRequest['currentLocation']) {
+    const targetEmployee = await this.employeeService.getEmployee(employeeId);
+    const targetAssignment = targetEmployee.assignments.find(
+      a => a.locationId === currentLocation.locationId && a.isActive
+    );
+
+    if (!targetAssignment) {
+      throw new HttpException(
+        { success: false, message: 'Employee not found at this location' },
+        HttpStatus.NOT_FOUND
+      );
+    }
+
+    if (
+      currentLocation.role !== 'OWNER' &&
+      ROLE_HIERARCHY[targetAssignment.role as EmployeeRole] >= ROLE_HIERARCHY[currentLocation.role as EmployeeRole]
+    ) {
+      throw new HttpException(
+        { success: false, message: 'No puedes administrar empleados con un rol igual o superior al tuyo' },
+        HttpStatus.FORBIDDEN
+      );
+    }
   }
 
   // --------------------------------------------------------------------------
