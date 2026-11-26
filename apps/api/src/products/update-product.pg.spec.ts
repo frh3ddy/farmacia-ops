@@ -212,18 +212,20 @@ describe('ProductsService.updateProduct (Postgres)', () => {
     const bad = async (input: object) => (await attempt(products.updateProduct(product.id, input as any))).status;
 
     assert({
-      given: 'an empty name, a barcode of 5 digits, a name that is not text, an unknown category and no fields',
+      given: 'an empty name, a barcode of 5 digits, a name that is not text, an unknown category, null fields and no fields',
       should: 'refuse each with a 400 and change nothing',
       actual: [
         await bad({ name: '   ' }),
         await bad({ gtin: '12345' }),
         await bad({ name: 5 }),
         await bad({ categoryId: '00000000-0000-0000-0000-000000000000' }),
+        await bad({ sku: null }),
+        await bad({ gtin: null, name: 'Otro' }),
         await bad({}),
         (await reload(product.id)).name,
         update.mock.calls.length,
       ],
-      expected: [400, 400, 400, 400, 400, 'Intacto', 0],
+      expected: [400, 400, 400, 400, 400, 400, 400, 'Intacto', 0],
     });
   });
 
