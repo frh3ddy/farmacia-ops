@@ -3,7 +3,7 @@
  * adjustments count as shrinkage.
  */
 import { assert } from 'riteway/vitest';
-import { AdjustmentType } from '@prisma/client';
+import { AdjustmentType, Prisma } from '@prisma/client';
 import { startPostgres } from '../testing/pglite';
 import { PrismaService } from '../prisma/prisma.service';
 import { InventoryReportsService } from './inventory-reports.service';
@@ -330,6 +330,95 @@ describe('InventoryReportsService expenses in the P&L', () => {
         business.operatingExpenses.total,
       ],
       expected: [['RENT'], { byType: [{ type: 'PROFESSIONAL', amount: '1200', percentage: '100.00' }], total: '1200' }, '1700'],
+    });
+  });
+});
+
+describe('InventoryReportsService adjustment impact matches P&L shrinkage (#16)', () => {
+  test('losses and gains per type, and the P&L shrinkage lines', async () => {
+    const reports = new InventoryReportsService(prisma);
+    const locationId = await locationWith([
+      ['COUNT_CORRECTION', -5],
+      ['COUNT_CORRECTION', 2],
+      ['THEFT', -2],
+      ['FOUND', 1],
+      ['RETURN', 4],
+      ['AUTO_SALE_COVER', 6],
+    ]);
+
+    const [pnl, impact] = await Promise.all([
+      reports.getProfitAndLossReport({ locationId }),
+      reports.getAdjustmentImpactReport({ locationId }),
+    ]);
+    const types = Object.fromEntries(impact.byType.map((t: any) => [t.type, [t.lossCost, t.gainCost]]));
+
+    assert({
+      given: 'a recount down 5 and up 2, 2 stolen, 1 found, a customer return and a sale cover',
+      should: 'split each type into its loss and its gain instead of adding both signs together',
+      actual: types,
+      expected: { COUNT_CORRECTION: ['50', '20'], THEFT: ['20', '0'], FOUND: ['0', '10'], RETURN: ['0', '40'], AUTO_SALE_COVER: ['0', '60'] },
+    });
+    assert({
+      given: 'the same adjustments',
+      should: 'report recovered and shrinkage exactly as the P&L does',
+      actual: [impact.summary.recovered, impact.summary.shrinkage],
+      expected: [pnl.operatingExpenses.shrinkageRecovered, pnl.operatingExpenses.shrinkage],
+    });
+    assert({
+      given: 'the same adjustments',
+      should: 'come out to losses 70 minus recovered 30',
+      actual: [impact.summary.recovered, impact.summary.shrinkage],
+      expected: ['30', '40'],
+    });
+  });
+});
+
+describe('InventoryReportsService Resultados labels and custom amounts (#17, #18)', () => {
+  test('a product with no category, a custom amount and a refund with no product', async () => {
+    const reports = new InventoryReportsService(prisma);
+    const { id: locationId } = await prisma.location.create({ data: { squareId: `SQ-${Math.random()}`, name: 'Centro' } });
+    const product = await prisma.product.create({ data: { name: `Suelto-${Math.random()}` } });
+    // $100 sale: one $60 product line plus a $40 custom amount; $5 refunded in Square with no product.
+    const sale = await prisma.sale.create({
+      data: {
+        squareId: `p-${Math.random()}`, locationId, totalRevenue: 100, totalCost: 30, grossProfit: 70, createdAt: new Date(),
+        items: { create: { productId: product.id, quantity: 1, price: 60, cost: 30 } },
+      },
+    });
+    await prisma.saleReturn.create({ data: { saleId: sale.id, clientRequestId: `square-refund:${Math.random()}`, revenue: 5, cost: 0 } });
+
+    const [cogs, pnl] = await Promise.all([
+      reports.getCOGSReport({ locationId, groupByCategory: true }),
+      reports.getProfitAndLossReport({ locationId }),
+    ]);
+
+    assert({
+      given: 'a product with no category',
+      should: 'name its category in Spanish',
+      actual: cogs.byCategory?.map((c) => c.categoryName),
+      expected: ['Sin categoría'],
+    });
+    assert({
+      given: 'a $40 custom amount and a $5 refund with no product',
+      should: 'report the sales the product lines leave out, so cogs + it = P&L net sales',
+      actual: [cogs.summary.unmatchedCustomRevenue, new Prisma.Decimal(cogs.summary.totalRevenue).add(cogs.summary.unmatchedCustomRevenue).toString(), pnl.revenue.netSales],
+      expected: ['35', '95', '95'],
+    });
+  });
+
+  test('a receiving with no supplier', async () => {
+    const reports = new InventoryReportsService(prisma);
+    const { id: locationId } = await prisma.location.create({ data: { squareId: `SQ-${Math.random()}`, name: 'Centro' } });
+    const { id: productId } = await prisma.product.create({ data: { name: `P-${Math.random()}` } });
+    const batch = await prisma.inventory.create({ data: { locationId, productId, quantity: 2, unitCost: 5, receivedAt: new Date() } });
+    await prisma.inventoryReceiving.create({ data: { locationId, productId, quantity: 2, unitCost: 5, totalCost: 10, inventoryBatchId: batch.id } });
+
+    const summary = await reports.getReceivingSummaryReport({ locationId });
+    assert({
+      given: 'stock received with no supplier',
+      should: 'name the supplier in Spanish',
+      actual: summary.bySupplier.map((s) => s.supplierName),
+      expected: ['Sin proveedor'],
     });
   });
 });
