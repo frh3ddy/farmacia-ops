@@ -42,3 +42,19 @@ describe('EmployeeController.resetPINLockout', () => {
     });
   });
 });
+
+describe('EmployeeController.resetPINLockout messages', () => {
+  test('someone not at this store', async () => {
+    const service = { getEmployee: vi.fn().mockResolvedValue(people.caro), resetPINLockout: vi.fn() };
+    const here = { locationId: 'centro', role: 'MANAGER', isActive: true };
+    const req = { employee: { id: 'me' }, currentLocation: here, accessibleLocations: [here] } as any; // fixture: only the fields the controller reads
+    const message = await new EmployeeController(service as any).resetPINLockout('caro', req).catch((e) => e.response?.message);
+
+    assert({
+      given: 'a Centro manager unlocking a Norte-only cashier',
+      should: 'say so in Spanish',
+      actual: message,
+      expected: 'Ese empleado no trabaja en esta sucursal',
+    });
+  });
+});
