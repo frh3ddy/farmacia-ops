@@ -161,6 +161,20 @@ describe('RecurringExpenseController upcoming', () => {
     });
   });
 
+  test("which other stores a payroll person's hours may show (#22)", async () => {
+    const { service, controller } = upcomingSetup();
+    await controller.upcoming(requestAs('MANAGER'));
+    await controller.upcoming(requestAs('OWNER'));
+    const [manager, owner] = service.upcoming.mock.calls.map(([args]: any) => args.canAccess);
+
+    assert({
+      given: 'a manager of Centro only, then the owner',
+      should: 'let the manager see Centro but not Norte, and the owner both',
+      actual: [manager('centro'), manager('norte'), owner('centro'), owner('norte')],
+      expected: [true, false, true, true],
+    });
+  });
+
   test('paying an occurrence', async () => {
     const booked = { id: 'x1', locationId: 'norte', amount: { toString: () => '100.5' } };
     const pay = vi.fn(async (_id: string, _body: unknown, ctx: any) => {
