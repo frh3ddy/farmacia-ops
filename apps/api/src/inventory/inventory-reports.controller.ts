@@ -14,7 +14,7 @@ import { businessDay, parseDateParam, startOfBusinessMonth } from './business-da
 import { reportDays } from './expense-period';
 import { RecurringExpenseService } from './recurring-expense.service';
 import { LaborService } from '../labor/labor.service';
-import { AuthGuard, LocationGuard, Roles, scopedLocationId, assertLocationAccess, roleAt, GuardedRequest, RoleGuardedRequest } from '../auth/guards/auth.guard';
+import { AuthGuard, LocationGuard, Roles, scopedLocationId, reportLocationId, assertLocationAccess, roleAt, GuardedRequest, RoleGuardedRequest } from '../auth/guards/auth.guard';
 
 const PROFIT_LOSS_ROLES: EmployeeRole[] = ['OWNER', 'ACCOUNTANT'];
 
@@ -61,7 +61,7 @@ export class InventoryReportsController {
     @Query('endDate') endDate?: string,
     @Query('groupByCategory') groupByCategory?: string
   ) {
-    const targetLocationId = scopedLocationId(req, locationId);
+    const targetLocationId = reportLocationId(req, locationId);
 
     const report = await this.reportsService.getCOGSReport({
       locationId: targetLocationId,
@@ -87,7 +87,7 @@ export class InventoryReportsController {
     @Query('locationId') locationId?: string,
     @Query('productId') productId?: string
   ) {
-    const targetLocationId = scopedLocationId(req, locationId);
+    const targetLocationId = reportLocationId(req, locationId);
 
     const report = await this.reportsService.getInventoryValuationReport({
       locationId: targetLocationId,
@@ -111,7 +111,7 @@ export class InventoryReportsController {
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string
   ) {
-    const targetLocationId = scopedLocationId(req, locationId);
+    const targetLocationId = reportLocationId(req, locationId);
 
     const report = await this.reportsService.getProfitMarginReport({
       locationId: targetLocationId,
@@ -187,7 +187,7 @@ export class InventoryReportsController {
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string
   ) {
-    const targetLocationId = scopedLocationId(req, locationId);
+    const targetLocationId = reportLocationId(req, locationId);
 
     const range = { startDate: parseDateParam(startDate, 'startDate', 'start'), endDate: parseDateParam(endDate, 'endDate', 'end') };
     const [startDay, endDay] = reportDays(range.startDate, range.endDate);
@@ -233,7 +233,7 @@ export class InventoryReportsController {
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string
   ) {
-    const targetLocationId = scopedLocationId(req, locationId);
+    const targetLocationId = reportLocationId(req, locationId);
 
     // Without dates, this month so far — not every sale ever recorded.
     const parsedStartDate = parseDateParam(startDate, 'startDate', 'start') ?? startOfBusinessMonth();

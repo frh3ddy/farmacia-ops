@@ -211,6 +211,16 @@ export function scopedLocationId(request: LocationAccess, locationId?: string): 
 }
 
 /**
+ * The store a business report may read: like scopedLocationId, except the
+ * accountant also reads the whole business when no store is named (Fredy,
+ * 2026-11-25). Read-only report endpoints only; never for writes or lists.
+ */
+export function reportLocationId(request: LocationAccess, locationId?: string): string | undefined {
+  if (!locationId && request.currentLocation?.role === 'ACCOUNTANT') return undefined;
+  return scopedLocationId(request, locationId);
+}
+
+/**
  * Role checks use the role at the current store, so a non-owner may only act
  * there: a manager here who is a cashier elsewhere can't act as a manager elsewhere.
  */
