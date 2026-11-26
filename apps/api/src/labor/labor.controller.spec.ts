@@ -93,6 +93,19 @@ describe('LaborController.listTeamMembers store scope', () => {
     });
   });
 
+  test('a manager who is a cashier at another store', async () => {
+    const controller = new LaborController({ listTeamMembers: vi.fn().mockResolvedValue(members) } as any);
+    const here = { locationId: 'centro', role: 'MANAGER', isActive: true };
+    const cashierAtNorte = { locationId: 'norte', role: 'CASHIER', isActive: true };
+    const { data } = await controller.listTeamMembers({ currentLocation: here, accessibleLocations: [here, cashierAtNorte] } as any);
+    assert({
+      given: 'a Centro manager who is only a cashier at Norte',
+      should: "list only Centro's staff: a cashier doesn't see a store's team",
+      actual: data.map((m: any) => [m.id, m.locations.map((l: any) => l.locationId)]),
+      expected: [['ana', ['centro']], ['caro', ['centro']]],
+    });
+  });
+
   test('the owner and the accountant', async () => {
     assert({
       given: 'the owner and an accountant',
