@@ -292,3 +292,21 @@ describe('ExpenseService payroll by store', () => {
     });
   });
 });
+
+describe('ExpenseService who paid (#23)', () => {
+  test('an expense recorded by an employee, one by nobody known', async () => {
+    const locationId = await newLocation();
+    const { id: dolores } = await prisma.employee.create({ data: { name: 'Dolores' } });
+    const date = new Date('2026-11-16T12:00:00-06:00');
+    const paid = await service.createExpense({ locationId, type: 'UTILITIES', amount: 300, date, createdBy: dolores });
+    const unknown = await service.createExpense({ locationId, type: 'RENT', amount: 500, date, createdBy: 'gone' });
+
+    const byId = Object.fromEntries((await service.listExpenses({ locationId })).map((e) => [e.id, e.createdByName]));
+    assert({
+      given: 'an expense recorded by Dolores and one whose creator is unknown',
+      should: "name who recorded it in the list and by id, or null",
+      actual: [byId[paid.id], byId[unknown.id], (await service.getExpense(paid.id)).createdByName, (await service.getExpense(unknown.id)).createdByName],
+      expected: ['Dolores', null, 'Dolores', null],
+    });
+  });
+});
