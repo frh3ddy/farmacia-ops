@@ -110,6 +110,35 @@ describe('InventoryReportsController.getDashboardSummary for a cashier', () => {
     });
   });
 
+  test('a manager here who is a cashier at the store asked for', async () => {
+    const here = { locationId: 'centro', role: 'MANAGER', isActive: true };
+    const req = { ...requestAs('MANAGER'), currentLocation: here, accessibleLocations: [here, { locationId: 'norte', role: 'CASHIER', isActive: true }] };
+    const { data } = await withFigures().getDashboardSummary(req, 'norte');
+    assert({
+      given: "a Centro manager who is a cashier at Norte opening Norte's dashboard",
+      should: 'see it as a cashier: no cost fields',
+      actual: fieldsOf(data),
+      expected: {
+        sales: ['totalRevenue', 'totalUnitsSold', 'totalSales'],
+        inventory: ['totalUnits', 'totalProducts'],
+        adjustments: ['totalAdjustments'],
+        receivings: ['totalReceivings', 'totalQuantity'],
+      },
+    });
+  });
+
+  test('an accountant here who is a cashier at the store asked for', async () => {
+    const here = { locationId: 'centro', role: 'ACCOUNTANT', isActive: true };
+    const req = { ...requestAs('ACCOUNTANT'), currentLocation: here, accessibleLocations: [here, { locationId: 'norte', role: 'CASHIER', isActive: true }] };
+    const { data } = await withFigures().getDashboardSummary(req, 'norte');
+    assert({
+      given: "a Centro accountant who is a cashier at Norte opening Norte's dashboard",
+      should: 'leave out net profit and expenses',
+      actual: profitLossKeys(data),
+      expected: [],
+    });
+  });
+
   test('a manager', async () => {
     const { data } = await withFigures().getDashboardSummary(requestAs('MANAGER'));
     assert({
