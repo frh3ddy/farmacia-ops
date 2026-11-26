@@ -1251,6 +1251,47 @@ export class ProductsService {
   }
 
   /**
+   * Saves a product's name, description, SKU and barcode on its Square item.
+   * `undefined` leaves a field as it is, `null` clears it. The name and description
+   * are the item's. The SKU and barcode go on each given variation, and siblings
+   * keep theirs. Several variations of one item save the item once, and it goes back
+   * as Square returned it, so images, custom attributes and where it is sold stay.
+   */
+  async updateItemInSquare(
+    variationIds: string[],
+    fields: { name?: string; description?: string | null; sku?: string | null; upc?: string | null },
+  ): Promise<void> {
+    const client = this.getSquareClient();
+    const parentItemId = await this.resolveParentItemId(variationIds[0]);
+    const { object } = await client.catalog.object.get({ objectId: parentItemId });
+    if (object?.type !== 'ITEM' || !object.itemData) {
+      throw new Error(`Item ${parentItemId} not found in Square`);
+    }
+
+    // null drops the key: Square clears a field it is not sent.
+    const set = <T extends object>(data: T, key: string, value: string | null | undefined): T => {
+      if (value === undefined) return data;
+      const { [key]: _old, ...rest } = data as Record<string, unknown>;
+      return (value === null ? rest : { ...rest, [key]: value }) as T;
+    };
+    const mine = new Set(variationIds);
+    const variations = (object.itemData.variations ?? []).map((variation) => {
+      if (!variation.id || !mine.has(variation.id) || variation.type !== 'ITEM_VARIATION') return variation;
+      let itemVariationData = set(variation.itemVariationData ?? {}, 'sku', fields.sku);
+      itemVariationData = set(itemVariationData, 'upc', fields.upc);
+      return { ...variation, itemVariationData };
+    });
+    let itemData = set(object.itemData, 'description', fields.description);
+    if (fields.name !== undefined) itemData = { ...itemData, name: fields.name };
+
+    await client.catalog.object.upsert({
+      idempotencyKey: randomUUID(),
+      object: { ...object, itemData: { ...itemData, variations } },
+    });
+    this.logger.log(`[PRODUCT] Updated Square item ${parentItemId} (via variations ${variationIds.join(', ')})`);
+  }
+
+  /**
    * Upload product image — stream directly to Square, no disk storage.
    * The image buffer is sent to Square's Catalog API and the returned
    * Square-hosted URL is persisted in the database.
