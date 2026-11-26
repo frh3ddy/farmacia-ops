@@ -36,6 +36,20 @@ describe('LaborController.getPayrollSummary store scope', () => {
     });
   });
 
+  test('a manager naming a store where they are a cashier', async () => {
+    const getPayrollSummary = vi.fn().mockResolvedValue({});
+    const controller = new LaborController({ getPayrollSummary } as any);
+    const here = { locationId: 'lolita', role: 'MANAGER', isActive: true };
+    const cashierThere = { locationId: 'oriente', role: 'CASHIER', isActive: true };
+    const req = { currentLocation: here, accessibleLocations: [here, cashierThere], requiredRoles: ['OWNER', 'MANAGER', 'ACCOUNTANT'] } as any;
+    assert({
+      given: 'a Lolita manager who is only a cashier at Oriente, asking for Oriente',
+      should: 'refuse it',
+      actual: await controller.getPayrollSummary(req, 'tm-1', '2026-10-19', '2026-10-25', undefined, 'oriente').catch((e) => e.getStatus()),
+      expected: 403,
+    });
+  });
+
   test('the owner', async () => {
     const { requestAs, summaryFor } = setup();
     const owner = requestAs('OWNER');

@@ -2,7 +2,7 @@ import { createHash } from 'crypto';
 import { Reflector } from '@nestjs/core';
 import { assert } from 'riteway/vitest';
 import { AuthService } from '../auth.service';
-import { AuthGuard, DeviceGuard } from './auth.guard';
+import { AuthGuard, DeviceGuard, ROLES_KEY } from './auth.guard';
 
 // Real AuthService over a Prisma stub holding one live session, created on the
 // device with token "device-A" (stored as its hash), for a manager at "centro".
@@ -107,6 +107,20 @@ describe('DeviceGuard errors', () => {
 });
 
 describe('AuthGuard errors', () => {
+  test("the route's roles", async () => {
+    const { guard } = guardWithSession();
+    const handler = () => {};
+    Reflect.defineMetadata(ROLES_KEY, ['OWNER', 'MANAGER'], handler);
+    const request: any = { headers: { 'x-session-token': 'session-1', authorization: 'Bearer device-A' } };
+    const context = { switchToHttp: () => ({ getRequest: () => request }), getHandler: () => handler, getClass: () => class {} } as any;
+    await guard.canActivate(context);
+    assert({
+      given: 'a route restricted to roles',
+      should: 'keep them on the request, so a store named later is checked against them too',
+      actual: request.requiredRoles,
+      expected: ['OWNER', 'MANAGER'],
+    });
+  });
   test('database failure', async () => {
     // Regression: any non-HTTP error became 401 "Invalid or expired session", so
     // a database outage logged everyone out instead of showing a server error.
