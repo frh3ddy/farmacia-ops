@@ -56,4 +56,24 @@ describe('ExpenseController POST /expenses/payroll', () => {
       expected: [[centro, '400']],
     });
   });
+
+  test('a person already paid, named from Square', async () => {
+    const centro = await newLocation('Centro');
+    const body = payBody({ locationId: centro });
+    await prisma.expense.create({ data: {
+      locationId: centro, type: 'PAYROLL', amount: 400, date: new Date('2026-12-07'), teamMemberId: body.teamMemberId,
+      periodStart: new Date('2026-11-30'), periodEnd: new Date('2026-12-06'),
+    } });
+    const controller = new ExpenseController(new ExpenseService(prisma), square(
+      [{ locationId: centro, workedMinutes: 60 }],
+      [{ id: body.teamMemberId, fullName: 'Karla Ruiz' }],
+    ) as any);
+
+    assert({
+      given: 'a second payment for the same person, store and week',
+      should: 'refuse with a 409 that names the person as Square knows them',
+      actual: await controller.createPayrollExpense(body, managerOf(centro)).then(() => 'done', (e) => [e.getStatus(), e.message]),
+      expected: [409, 'Ya se le pagó a Karla Ruiz en Centro por un periodo que se cruza'],
+    });
+  });
 });
