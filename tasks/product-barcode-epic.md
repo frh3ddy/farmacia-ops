@@ -59,6 +59,7 @@ A one-off script reads every mapped variation's `upc` from Square and fills `gti
 - Given a medication, should keep the new name as its `manualName`
 - Given only some fields changed, should send only those to Square, on the whole item
 - Given a SKU another edit takes while Square saves, should answer 409 `SKU_TAKEN`, not a server error
+- Given `null` in any field, should answer 400 in Spanish and change nothing (`''` is how to clear a field)
 - Given a Yastás product or one not in Square, should save it in the app only
 
 ---
