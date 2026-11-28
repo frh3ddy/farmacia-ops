@@ -94,4 +94,21 @@ describe('ExpenseController POST /expenses/payroll', () => {
       expected: [409, `Ya se le pagó a ${body.teamMemberId} en Centro por un periodo que se cruza`],
     });
   });
+
+  test("a manager naming another store", async () => {
+    const centro = await newLocation('Centro');
+    const norte = await newLocation('Norte');
+    const body = payBody({ locationId: norte });
+    const controller = new ExpenseController(new ExpenseService(prisma), square([{ locationId: norte, workedMinutes: 60 }]) as any);
+
+    assert({
+      given: "a manager of one store paying hours at a store they don't run",
+      should: 'refuse with a 403 and book nothing',
+      actual: [
+        await controller.createPayrollExpense(body, managerOf(centro)).then(() => 'done', (e) => [e.getStatus(), e.message]),
+        await prisma.expense.count({ where: { teamMemberId: body.teamMemberId } }),
+      ],
+      expected: [[403, 'No tienes acceso a esta sucursal'], 0],
+    });
+  });
 });
