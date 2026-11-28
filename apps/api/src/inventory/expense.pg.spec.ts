@@ -186,7 +186,8 @@ describe('ExpenseService general expenses', () => {
 describe('ExpenseService payroll by store', () => {
   const payroll = (stores: { locationId: string; workedMinutes: number }[], extra: Record<string, unknown> = {}) => ({
     teamMemberId: `TM-${Math.random()}`, periodStart: '2026-11-30', periodEnd: '2026-12-06',
-    amount: 1000, date: new Date('2026-12-07T12:00:00-06:00'), hours: async () => stores, ...extra,
+    amount: 1000, date: new Date('2026-12-07T12:00:00-06:00'), hours: async () => stores,
+    assertAccess: () => {}, personName: async () => 'Karla Ruiz', ...extra,
   });
 
   test('a person who worked at two stores', async () => {

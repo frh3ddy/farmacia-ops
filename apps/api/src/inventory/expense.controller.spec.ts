@@ -167,7 +167,11 @@ describe('ExpenseController payroll by store', () => {
   function payrollSetup(stores: { locationId: string | null; workedMinutes: number }[]) {
     const labor = { getPayrollSummary: vi.fn().mockResolvedValue({ stores }) };
     const service = {
-      createPayrollExpenses: vi.fn().mockImplementation(async (input) => (await input.hours()).map((s: { locationId: string }) => ({ ...s, amount: { toString: () => '1' } }))),
+      createPayrollExpenses: vi.fn().mockImplementation(async (input) => {
+        const worked = await input.hours();
+        for (const s of worked) input.assertAccess(s.locationId);
+        return worked.map((s: { locationId: string }) => ({ ...s, amount: { toString: () => '1' } }));
+      }),
     };
     return { labor, service, controller: new ExpenseController(service as any, labor as any) };
   }

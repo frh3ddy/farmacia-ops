@@ -215,7 +215,7 @@ export class ExpenseController {
   @Post('payroll')
   @Roles('OWNER', 'MANAGER', 'ACCOUNTANT')
   async createPayrollExpense(
-    @Body() body: { teamMemberId: string; periodStart: string; periodEnd: string; amount: number; date: string; reference?: string; clientRequestId?: string },
+    @Body() body: { teamMemberId: string; periodStart: string; periodEnd: string; amount: number; date: string; reference?: string; clientRequestId?: string; locationId?: string },
     @Req() req: RoleGuardedRequest,
   ) {
     if (!body.teamMemberId || body.amount === undefined || !body.date) {
@@ -233,13 +233,17 @@ export class ExpenseController {
       reference: body.reference,
       createdBy: req.employee.id,
       clientRequestId: body.clientRequestId,
+      locationId: body.locationId || undefined,
       hours: async () => {
         const { stores } = await this.laborService.getPayrollSummary(body.teamMemberId, { startDate: body.periodStart, endDate: body.periodEnd });
         // Hours at a Square location that isn't one of ours aren't charged here.
-        const ours = stores.flatMap((s) => (s.locationId && s.workedMinutes > 0 ? [{ locationId: s.locationId, workedMinutes: s.workedMinutes }] : []));
-        // Each store's part is an expense there: the payer needs access to all of them.
-        for (const s of ours) assertLocationAccess(req, s.locationId);
-        return ours;
+        return stores.flatMap((s) => (s.locationId && s.workedMinutes > 0 ? [{ locationId: s.locationId, workedMinutes: s.workedMinutes }] : []));
+      },
+      // Each booked store's part is an expense there: the payer needs access to each.
+      assertAccess: (locationId) => assertLocationAccess(req, locationId),
+      personName: async () => {
+        const people = await this.laborService.listTeamMembers().catch(() => []);
+        return people.find((p) => p.id === body.teamMemberId)?.fullName || body.teamMemberId;
       },
     });
     // A replay returns its rows without asking Square (so without the check in
