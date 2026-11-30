@@ -9,6 +9,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { ProductsService } from './products.service';
 import { ProductsController } from './products.controller';
 import { ROLES_KEY } from '../auth/guards/auth.guard';
+import { BadGatewayException } from '@nestjs/common';
 
 let prisma: PrismaService;
 let stop: () => Promise<void>;
@@ -112,6 +113,24 @@ describe('ProductsService.updateProduct (Postgres)', () => {
     });
   });
 
+  test('a medication resent with its derived name', async () => {
+    const { products, update } = productsWithSquare();
+    const category = await prisma.category.create({ data: { name: `Cat-${unique()}` } });
+    const definition = await prisma.medicationDefinition.create({
+      data: { name: 'Ibuprofeno 400 mg tablet', form: 'TABLET', route: 'ORAL', strength: '400 mg' },
+    });
+    const product = await newProduct({ name: 'Ibuprofeno 400mg Tableta', medicationDefinitionId: definition.id });
+    await products.updateProduct(product.id, { name: 'Ibuprofeno 400mg Tableta', categoryId: category.id });
+    const saved = await reload(product.id);
+
+    assert({
+      given: 'a form that resends the unchanged name of a medication with a category change',
+      should: 'not pin it as a manual name, nor call Square',
+      actual: [saved.manualName, saved.categoryId, update.mock.calls.length],
+      expected: [null, category.id, 0],
+    });
+  });
+
   test('fields cleared', async () => {
     const { products, update } = productsWithSquare();
     const category = await prisma.category.create({ data: { name: `Cat-${unique()}` } });
@@ -163,18 +182,64 @@ describe('ProductsService.updateProduct (Postgres)', () => {
 
   test('a SKU another edit takes meanwhile', async () => {
     const { products, update } = productsWithSquare();
-    const product = await newProduct({ sku: 'MINE-2' });
-    update.mockImplementation(async () => {
+    const product = await newProduct({ name: 'Nombre viejo', sku: 'MINE-2' }, 'VAR-RACE');
+    update.mockImplementationOnce(async () => {
       await prisma.product.create({ data: { name: 'Llegó primero', sku: 'RACED' } });
     });
-    const error = await attempt(products.updateProduct(product.id, { sku: 'RACED' }));
+    const error = await attempt(products.updateProduct(product.id, { sku: 'RACED', name: 'Nombre nuevo' }));
     const saved = await reload(product.id);
 
     assert({
       given: 'another product takes the SKU after the check, while Square saves',
-      should: 'answer 409 SKU_TAKEN instead of a server error, and keep the old SKU here',
-      actual: [error.status, (error.response as { code?: string })?.code, saved.sku],
-      expected: [409, 'SKU_TAKEN', 'MINE-2'],
+      should: 'answer 409 SKU_TAKEN instead of a server error, keep the old values here, and put the old ones back in Square',
+      actual: [error.status, (error.response as { code?: string })?.code, [saved.sku, saved.name], update.mock.calls],
+      expected: [
+        409,
+        'SKU_TAKEN',
+        ['MINE-2', 'Nombre viejo'],
+        [
+          [['VAR-RACE'], { name: 'Nombre nuevo', sku: 'RACED' }],
+          [['VAR-RACE'], { name: 'Nombre viejo', sku: 'MINE-2' }],
+        ],
+      ],
+    });
+  });
+
+  test('putting Square back fails too', async () => {
+    const { products, update } = productsWithSquare();
+    const logged = vi.spyOn(products['logger'], 'error').mockImplementation(() => {});
+    const product = await newProduct({ sku: 'MINE-3', squareDescription: 'vieja' }, 'VAR-STUCK');
+    update
+      .mockImplementationOnce(async () => {
+        await prisma.product.create({ data: { name: 'Llegó antes', sku: 'RACED-3' } });
+      })
+      .mockImplementationOnce(async () => {
+        throw new Error('Square is down');
+      });
+    const error = await attempt(products.updateProduct(product.id, { sku: 'RACED-3', description: 'nueva' }));
+    const message = logged.mock.calls.map((c) => String(c[0])).find((m) => m.includes(product.id)) ?? '';
+
+    assert({
+      given: 'the app refuses the edit Square saved, and Square refuses the old values back',
+      should: 'still answer the 409, and log an error naming the product and the fields out of sync',
+      actual: [error.status, (error.response as { code?: string })?.code, ['description', 'sku'].every((f) => message.includes(f))],
+      expected: [409, 'SKU_TAKEN', true],
+    });
+  });
+
+  test('a product on more than one Square item', async () => {
+    const products = new ProductsService(prisma);
+    vi.spyOn(products, 'updateItemInSquare').mockRejectedValue(
+      new BadGatewayException('Este producto está en más de un artículo de Square; no se cambió nada'),
+    );
+    const product = await newProduct({ name: 'Partido' });
+    const error = await attempt(products.updateProduct(product.id, { name: 'Otro' }));
+
+    assert({
+      given: 'Square refusing because the variations are on different items',
+      should: 'answer that 502 as it is, and save nothing',
+      actual: [error.status, error.message, (await reload(product.id)).name],
+      expected: [502, 'Este producto está en más de un artículo de Square; no se cambió nada', 'Partido'],
     });
   });
 
@@ -203,6 +268,91 @@ describe('ProductsService.updateProduct (Postgres)', () => {
       should: 'save each in the app only, without calling Square',
       actual: [results.map((r) => r.squareSynced), update.mock.calls.length, (await reload(unmapped.id)).name],
       expected: [[false, false, false], 0, `Solo local ${unmapped.id}`],
+    });
+  });
+
+  /** A medication made of Amoxicilina 500 mg + Ácido Clavulánico 125 mg tablets, named by hand. */
+  async function namedByHand() {
+    const amox = await prisma.activeIngredient.create({ data: { name: `Amoxicilina-${unique()}` } });
+    const clav = await prisma.activeIngredient.create({ data: { name: `Ácido Clavulánico-${unique()}` } });
+    const definition = await prisma.medicationDefinition.create({
+      data: {
+        name: `Amoxi-${unique()}`,
+        form: 'TABLET',
+        route: 'ORAL',
+        strength: '500 mg/125 mg',
+        ingredients: {
+          create: [
+            { activeIngredientId: clav.id, concentrationValue: 125, concentrationUnit: 'mg', order: 1 },
+            { activeIngredientId: amox.id, concentrationValue: 500, concentrationUnit: 'mg', order: 0 },
+          ],
+        },
+      },
+    });
+    const product = await newProduct({ name: 'Mi Amoxi', manualName: 'Mi Amoxi', manualPresentation: 'Caja especial', medicationDefinitionId: definition.id }, `VAR-GEN-${unique()}`);
+    return { product, derived: `${amox.name}/${clav.name} 500mg/125mg Tableta` };
+  }
+
+  test('use the generated name', async () => {
+    const { products, update } = productsWithSquare();
+    const { product, derived } = await namedByHand();
+    const result = await products.updateProduct(product.id, { useGeneratedName: true });
+    const saved = await reload(product.id);
+
+    assert({
+      given: 'a medication with a manual name asked to use the generated name',
+      should: 'drop the manual name, name it from its ingredients and form, keep its manual presentación, send the name to Square, and answer with the new name',
+      actual: [saved.name, saved.manualName, saved.manualPresentation, update.mock.calls, result.squareSynced, result.product.name],
+      expected: [derived, null, 'Caja especial', [[[(await prisma.catalogMapping.findFirstOrThrow({ where: { productId: product.id } })).squareVariationId], { name: derived }]], true, derived],
+    });
+  });
+
+  test('use the generated name when it is the name already', async () => {
+    const { products, update } = productsWithSquare();
+    const { product, derived } = await namedByHand();
+    await prisma.product.update({ where: { id: product.id }, data: { name: derived } });
+    await products.updateProduct(product.id, { useGeneratedName: true });
+
+    assert({
+      given: 'a medication whose manual name equals the generated one',
+      should: 'drop the manual name without calling Square',
+      actual: [(await reload(product.id)).manualName, update.mock.calls.length],
+      expected: [null, 0],
+    });
+  });
+
+  test('use the generated name, refused', async () => {
+    const { products, update } = productsWithSquare();
+    const { product } = await namedByHand();
+    const plain = await newProduct({ name: 'Shampoo' });
+    const emptyDefinition = await prisma.medicationDefinition.create({
+      data: { name: `Sin partes-${unique()}`, form: 'TABLET', route: 'ORAL', strength: '1 mg' },
+    });
+    const noParts = await newProduct({ medicationDefinitionId: emptyDefinition.id });
+    const refused = async (id: string, input: object) => {
+      const { status, message } = await attempt(products.updateProduct(id, input as any));
+      return [status, message];
+    };
+
+    assert({
+      given: 'a name sent with useGeneratedName, a product that is not a medication, a medication with no ingredients, and a value other than true',
+      should: 'refuse each with a 400 in Spanish and change nothing',
+      actual: [
+        await refused(product.id, { name: 'Otro', useGeneratedName: true }),
+        await refused(plain.id, { useGeneratedName: true }),
+        await refused(noParts.id, { useGeneratedName: true }),
+        await refused(product.id, { useGeneratedName: false }),
+        (await reload(product.id)).manualName,
+        update.mock.calls.length,
+      ],
+      expected: [
+        [400, 'Manda el nombre o usa el nombre generado, no ambos'],
+        [400, 'Este producto no tiene un nombre generado'],
+        [400, 'Este producto no tiene un nombre generado'],
+        [400, 'useGeneratedName solo puede ser true'],
+        'Mi Amoxi',
+        0,
+      ],
     });
   });
 
