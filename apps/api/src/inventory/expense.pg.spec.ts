@@ -387,6 +387,34 @@ describe('ExpenseService payroll guards (ask 25)', () => {
     });
   });
 
+  test('an unknown store is refused before Square is asked', async () => {
+    const centro = await newLocation();
+    const { input, calls } = pay([{ locationId: centro, workedMinutes: 60 }]);
+
+    assert({
+      given: 'a payer with access naming an id that is not a store',
+      should: 'refuse with Sucursal no encontrada without asking Square for hours',
+      actual: [await outcome(service.createPayrollExpenses({ ...input, locationId: crypto.randomUUID() })), calls.hours],
+      expected: ['Sucursal no encontrada', 0],
+    });
+  });
+
+  test('a fixed salary paid at a store the payer cannot access', async () => {
+    const centro = await newLocation();
+    const norte = await newLocation('Norte');
+    const sur = await newLocation('Sur');
+    const { input } = pay([]);
+    await prisma.payrollConfig.create({ data: { teamMemberId: input.teamMemberId, mode: 'FIXED', fixedAmount: 1000, homeLocationId: centro } });
+    const onlyNorte = (id: string) => { if (id !== norte) throw new Error('No tienes acceso a esta sucursal'); };
+
+    assert({
+      given: "a payer with access only to Norte naming a third store for a person paid fixed at Centro",
+      should: 'refuse for access (not reveal the home store) and book nothing',
+      actual: [await outcome(service.createPayrollExpenses({ ...input, locationId: sur, assertAccess: onlyNorte })), await booked(input.teamMemberId)],
+      expected: ['No tienes acceso a esta sucursal', []],
+    });
+  });
+
   test('access is checked before Square is asked', async () => {
     const centro = await newLocation();
     const { input, calls } = pay([{ locationId: centro, workedMinutes: 60 }]);
