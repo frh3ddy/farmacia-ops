@@ -201,16 +201,15 @@ export class ExpenseService {
       if (!(await storeName(input.locationId))) throw new NotFoundException('Sucursal no encontrada');
     }
 
-    // A fixed salary is booked whole at the home store, without asking Square.
+    // A fixed salary is booked whole at the home store, without asking Square,
+    // whatever locationId was sent (iOS managers send their session store, as
+    // they can't read payroll-config).
     const config = await this.prisma.payrollConfig.findUnique({ where: { teamMemberId: input.teamMemberId } });
     let worked: { locationId: string; workedMinutes: number }[];
     if (config?.mode === 'FIXED' && config.homeLocationId) {
       const home = config.homeLocationId;
-      // Access first: the refusal below reveals the fixed salary and home store.
+      // Access first: nothing about the home store is looked up or revealed before it.
       input.assertAccess(home);
-      if (input.locationId && input.locationId !== home) {
-        throw new BadRequestException(`${await input.personName()} tiene sueldo fijo en ${await storeName(home)}; se paga ahí`);
-      }
       // One store with a token minute, so the minute split gives it the whole amount.
       worked = [{ locationId: home, workedMinutes: 1 }];
     } else if (input.locationId) {
