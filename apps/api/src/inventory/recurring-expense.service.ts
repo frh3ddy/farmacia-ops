@@ -318,9 +318,9 @@ export class RecurringExpenseService {
     const crid = input.clientRequestId;
 
     // A replay returns what the first request booked (payroll rows carry "<crid>:<person>:<store>").
-    const replayed = async () => {
+    const replayed = async (db: Pick<Prisma.TransactionClient, 'expense'> = this.prisma) => {
       if (!crid) return [];
-      const existing = await this.prisma.expense.findMany({
+      const existing = await db.expense.findMany({
         where: { OR: [{ clientRequestId: crid }, { clientRequestId: { startsWith: `${crid}:` } }] },
         orderBy: { createdAt: 'asc' },
       });
@@ -329,8 +329,11 @@ export class RecurringExpenseService {
       }
       return existing;
     };
-    const existing = await replayed();
-    for (const e of existing) if (e.locationId !== rule.locationId) assertAccess(e.locationId);
+    const replay = (rows: Awaited<ReturnType<typeof replayed>>) => {
+      for (const e of rows) if (e.locationId !== rule.locationId) assertAccess(e.locationId);
+      return rows;
+    };
+    const existing = replay(await replayed());
     if (existing.length) return existing;
 
     if (!input.date) refuse('Falta la fecha del pago');
@@ -400,6 +403,8 @@ export class RecurringExpenseService {
     // so two phones paying the same person at once book it once.
     return this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('payroll-pay'))`;
+      const earlier = await replayed(tx); // a copy of this request that committed after our first lookup
+      if (earlier.length) return replay(earlier);
       const clash = await tx.expense.count({ where: {
         type: 'PAYROLL', ...overlaps, OR: rows.map(({ teamMemberId, locationId }) => ({ teamMemberId, locationId })),
       } });

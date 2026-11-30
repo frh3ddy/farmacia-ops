@@ -531,6 +531,39 @@ describe('RecurringExpenseService pay', () => {
     });
   });
 
+  test('a payroll payment and its replay arriving at once', async () => {
+    const centro = await newLocation();
+    const ana = `ana-${centro}`;
+    const nomina = await service.createRule(rent(centro, { type: 'PAYROLL', name: 'Nómina', kind: 'PAYROLL', amount: null, freq: 'WEEKLY', dayOfMonth: null, weekday: 6, startDate: '2026-11-21' }));
+    const staff = async () => [{ teamMemberId: ana, name: 'Ana', shifts: [{ date: '2026-11-15', locationId: centro, workedMinutes: 300, cost: 250 }] }];
+    const body = { date: '2026-11-21', clientRequestId: `nomina-race-${centro}` };
+    // Both copies look up the request id (outside the transaction) before either has committed.
+    const original = prisma.expense.findMany.bind(prisma.expense);
+    let lookups = 0;
+    let bothLooked!: () => void;
+    const gate = new Promise<void>((resolve) => { bothLooked = resolve; });
+    const spy = vi.spyOn(prisma.expense, 'findMany').mockImplementation((async (args: never) => {
+      const rows = await original(args);
+      if (++lookups === 2) bothLooked();
+      if (lookups <= 2) await gate;
+      return rows;
+    }) as never);
+
+    const ids = (rows: { id: string }[]) => rows.map((e) => e.id).sort();
+    const pay = () => service.pay(`${nomina.id}:2026-11-21`, body, { staff, assertAccess: () => undefined });
+    const settled = await Promise.allSettled([pay(), pay()]);
+    spy.mockRestore();
+    const [first, second] = settled.map((s) => (s.status === 'fulfilled' ? ids(s.value) : s.reason.message));
+    const stored = ids(await prisma.expense.findMany({ where: { teamMemberId: ana } }));
+
+    assert({
+      given: 'a payroll payment and its offline-queue replay, both past the request-id lookup before either commits',
+      should: 'book Ana once and return those rows to both',
+      actual: [first, second, stored.length, lookups >= 2],
+      expected: [stored, stored, 1, true],
+    });
+  });
+
   describe('other stores with their own payday', () => {
     const weekly = (locationId: string, overrides: Record<string, unknown> = {}) => service.createRule(rent(locationId, { type: 'PAYROLL', name: 'Nómina', kind: 'PAYROLL', amount: null, freq: 'WEEKLY', dayOfMonth: null, weekday: 6, startDate: '2026-11-21', ...overrides }));
     const setup = async () => {
