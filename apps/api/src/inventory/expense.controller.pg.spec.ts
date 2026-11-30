@@ -133,6 +133,28 @@ describe('ExpenseController POST /expenses/payroll', () => {
     });
   });
 
+  test('a two-store manager paying a fixed-salary person from the other store', async () => {
+    const centro = await newLocation('Centro');
+    const norte = await newLocation('Norte');
+    const body = payBody({ locationId: norte });
+    await prisma.payrollConfig.create({ data: { teamMemberId: body.teamMemberId, mode: 'FIXED', fixedAmount: 400, homeLocationId: centro } });
+    const controller = new ExpenseController(new ExpenseService(prisma), square([{ locationId: norte, workedMinutes: 60 }]) as any);
+    const manager = {
+      employee: { id: 'e1' },
+      currentLocation: { role: 'MANAGER', locationId: norte },
+      accessibleLocations: [{ locationId: centro, isActive: true }, { locationId: norte, isActive: true }],
+    } as any; // fixture: only the fields the controller reads
+
+    const result = await controller.createPayrollExpense(body, manager).then((r) => r.data.expenses.map((e) => [e.locationId, e.amount]), (e) => [e.getStatus(), e.message]);
+
+    assert({
+      given: 'a manager of Centro and Norte, sending Norte (their session store) for a person paid fixed at Centro',
+      should: 'book the whole amount at Centro',
+      actual: result,
+      expected: [[centro, '400']],
+    });
+  });
+
   test('an id that is not a store', async () => {
     const centro = await newLocation('Centro');
     const body = payBody({ locationId: crypto.randomUUID() });

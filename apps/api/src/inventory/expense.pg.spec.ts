@@ -374,14 +374,16 @@ describe('ExpenseService payroll guards (ask 25)', () => {
   test('a fixed salary paid at another store', async () => {
     const centro = await newLocation();
     const norte = await newLocation('Norte');
-    const { input } = pay([], {});
+    const { input, calls } = pay([{ locationId: norte, workedMinutes: 60 }]);
     await prisma.payrollConfig.create({ data: { teamMemberId: input.teamMemberId, mode: 'FIXED', fixedAmount: 1000, homeLocationId: centro } });
 
+    const result = await outcome(service.createPayrollExpenses({ ...input, locationId: norte }));
+
     assert({
-      given: "a locationId that isn't the fixed-salary person's home store",
-      should: 'refuse, naming the home store, and book nothing',
-      actual: [await outcome(service.createPayrollExpenses({ ...input, locationId: norte })), await booked(input.teamMemberId)],
-      expected: ['Karla Ruiz tiene sueldo fijo en Centro; se paga ahí', []],
+      given: "a locationId that isn't the fixed-salary person's home store, from a payer with access to both",
+      should: 'book the whole amount at the home store, without asking Square',
+      actual: [result, await booked(input.teamMemberId), calls.hours, calls.access],
+      expected: ['done', [[centro, '1000']], 0, [norte, centro]],
     });
   });
 
