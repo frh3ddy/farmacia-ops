@@ -31,6 +31,13 @@ with `npx aidd --index` (no pre-commit hook is installed).
 - **NestJS patterns** → the `nestjs-best-practices` skill. **React/TS** → `react-dev` / `typescript-react-reviewer`. **Back-office UI** → `interface-design`.
 - After changing code, run `graphify update .` (AST-only, no API cost).
 
+## Agent roles
+
+Roles live in `.claude/agents/`. Pick by complexity: `explorer` (Haiku, read-only lookups),
+`implementer-light` (Sonnet, small mechanical changes), `implementer` (Opus, money / stock /
+locks / Square / auth / multi-file). Every implementer run is checked by `reviewer` (Opus)
+before the work is reported done.
+
 ## Workflow
 
 - Branch: `feature/{desc}` or `fix/{desc}` — never develop on `main`.
