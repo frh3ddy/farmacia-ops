@@ -35,6 +35,8 @@ interface UpdateProductDto {
   categoryId?: string;
   sku?: string;
   gtin?: string;
+  /** Drop a medication's manual name and name it from its ingredients again. */
+  useGeneratedName?: true;
 }
 
 interface UpdatePriceDto {

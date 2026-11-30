@@ -472,17 +472,9 @@ export class ProductsService {
     let resolvedName = name.trim();
     let resolvedPresentation = presentation?.trim() || null;
     if (medicationDefinitionId) {
-      const definition = await this.prisma.medicationDefinition.findUnique({
-        where: { id: medicationDefinitionId },
-        include: { ingredients: { include: { activeIngredient: true } } },
-      });
-      if (definition) {
-        const substances: Substance[] = definition.ingredients.map((i) => ({
-          name: i.activeIngredient.name,
-          value: i.concentrationValue !== null ? Number(i.concentrationValue) : null,
-          unit: i.concentrationUnit,
-          order: i.order,
-        }));
+      const found = await this.medicationSubstances(medicationDefinitionId);
+      if (found) {
+        const { definition, substances } = found;
         resolvedName = manualName?.trim() || deriveName(substances, definition.form);
         resolvedPresentation =
           manualPresentation?.trim() ||
@@ -1267,6 +1259,11 @@ export class ProductsService {
     if (object?.type !== 'ITEM' || !object.itemData) {
       throw new Error(`Item ${parentItemId} not found in Square`);
     }
+    // ponytail: refuses a product split across Square items; group variation ids by item if those need editing.
+    const onItem = new Set((object.itemData.variations ?? []).map((v) => v.id));
+    if (variationIds.some((id) => !onItem.has(id))) {
+      throw new BadGatewayException('Este producto está en más de un artículo de Square; no se cambió nada');
+    }
 
     // null drops the key: Square clears a field it is not sent.
     const set = <T extends object>(data: T, key: string, value: string | null | undefined): T => {
@@ -1281,7 +1278,13 @@ export class ProductsService {
       itemVariationData = set(itemVariationData, 'upc', fields.upc);
       return { ...variation, itemVariationData };
     });
-    let itemData = set(object.itemData, 'description', fields.description);
+    // Square keeps descriptionHtml over the deprecated description, and makes descriptionPlaintext itself.
+    let itemData = object.itemData;
+    if (fields.description !== undefined) {
+      const { description: _text, descriptionHtml: _html, descriptionPlaintext: _plain, ...rest } = itemData;
+      const html = fields.description?.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r?\n/g, '<br>');
+      itemData = fields.description === null ? rest : { ...rest, description: fields.description, descriptionHtml: `<p>${html}</p>` };
+    }
     if (fields.name !== undefined) itemData = { ...itemData, name: fields.name };
 
     await client.catalog.object.upsert({
@@ -1291,15 +1294,33 @@ export class ProductsService {
     this.logger.log(`[PRODUCT] Updated Square item ${parentItemId} (via variations ${variationIds.join(', ')})`);
   }
 
+  /** A medication definition with its ingredients as the Substance[] the derived names are built from. */
+  private async medicationSubstances(definitionId: string) {
+    const definition = await this.prisma.medicationDefinition.findUnique({
+      where: { id: definitionId },
+      include: { ingredients: { include: { activeIngredient: true } } },
+    });
+    if (!definition) return null;
+    const substances: Substance[] = definition.ingredients.map((i) => ({
+      name: i.activeIngredient.name,
+      value: i.concentrationValue !== null ? Number(i.concentrationValue) : null,
+      unit: i.concentrationUnit,
+      order: i.order,
+    }));
+    return { definition, substances };
+  }
+
   /**
    * Edits a product's name, description, category, SKU and barcode. `''` clears the
    * optional ones; a field left out stays. Square is saved first, so when it refuses
    * nothing changes here. Category is the app's own (Square has no id for it here).
-   * A medication's new name is kept as its manual name, so it is not derived again.
+   * A medication's new name is kept as its manual name, so it is not derived again;
+   * `useGeneratedName` drops that manual name and names it from its ingredients again.
+   * When the app refuses an edit Square already saved, Square gets the old values back.
    */
   async updateProduct(
     productId: string,
-    input: { name?: string; description?: string; categoryId?: string; sku?: string; gtin?: string },
+    input: { name?: string; description?: string; categoryId?: string; sku?: string; gtin?: string; useGeneratedName?: true },
   ): Promise<{ product: Product; squareSynced: boolean }> {
     const isText = (value: unknown) => typeof value === 'string';
     // assertFieldTypes lets null through; here null is not "clear" (that is ''), so it is refused.
@@ -1313,13 +1334,26 @@ export class ProductsService {
       [input.sku, isText, 'El SKU debe ser texto'],
       [input.gtin, (v) => typeof v === 'string' && (!v.trim() || /^(\d{8}|\d{12,14})$/.test(v.trim())), 'El código de barras debe tener 8, 12, 13 o 14 dígitos'],
     ]);
-    const sent = (['name', 'description', 'categoryId', 'sku', 'gtin'] as const).filter((key) => input[key] !== undefined);
+    if (input.useGeneratedName !== undefined && input.useGeneratedName !== true) {
+      throw new BadRequestException('useGeneratedName solo puede ser true');
+    }
+    if (input.useGeneratedName && input.name !== undefined) {
+      throw new BadRequestException('Manda el nombre o usa el nombre generado, no ambos');
+    }
+    const sent = (['name', 'description', 'categoryId', 'sku', 'gtin', 'useGeneratedName'] as const).filter((key) => input[key] !== undefined);
     if (sent.length === 0) throw new BadRequestException('No hay nada que cambiar');
-    const name = input.name?.trim();
+    let name = input.name?.trim();
     if (name === '') throw new BadRequestException('El nombre no puede estar vacío');
 
     const product = await this.prisma.product.findUnique({ where: { id: productId }, include: { catalogMappings: true } });
     if (!product) throw new NotFoundException('Producto no encontrado');
+
+    // The generated name only; a manual presentación is a separate choice and stays.
+    if (input.useGeneratedName) {
+      const found = product.medicationDefinitionId ? await this.medicationSubstances(product.medicationDefinitionId) : null;
+      if (!found?.substances.length) throw new BadRequestException('Este producto no tiene un nombre generado');
+      name = deriveName(found.substances, found.definition.form);
+    }
 
     // '' clears; a 0 before 13 digits is the same GTIN, and the register scans the 13.
     const blankToNull = (value: string | undefined) => (value === undefined ? undefined : value.trim() || null);
@@ -1360,6 +1394,7 @@ export class ProductsService {
         await this.updateItemInSquare(variationIds, toSquare);
       } catch (error) {
         this.logger.error(`[PRODUCT] Square refused the edit of ${productId}: ${error}`);
+        if (error instanceof BadGatewayException) throw error;
         throw new BadGatewayException('No se pudo guardar en Square; no se cambió nada');
       }
     }
@@ -1368,7 +1403,9 @@ export class ProductsService {
       const updated = await this.prisma.product.update({
         where: { id: productId },
         data: {
-          ...(name !== undefined && { name, ...(product.medicationDefinitionId && { manualName: name }) }),
+          // A resent unchanged name is not pinned as the manual name.
+          ...(name !== undefined && name !== product.name && { name, ...(product.medicationDefinitionId && { manualName: name }) }),
+          ...(input.useGeneratedName && { manualName: null }),
           ...(description !== undefined && { squareDescription: description }),
           ...(categoryId !== undefined && { categoryId }),
           ...(sku !== undefined && { sku }),
@@ -1377,8 +1414,25 @@ export class ProductsService {
       });
       return { product: updated, squareSynced };
     } catch (error) {
+      if (squareSynced) await this.putBackInSquare(productId, variationIds, toSquare, product);
       // Another edit took the SKU after the check above.
       throw (isUniqueViolation(error) && (await skuTaken())) || error;
+    }
+  }
+
+  /** Puts back in Square the values the app kept, after the app refused an edit Square saved. */
+  private async putBackInSquare(
+    productId: string,
+    variationIds: string[],
+    changed: { name?: string; description?: string | null; sku?: string | null; upc?: string | null },
+    old: Pick<Product, 'name' | 'squareDescription' | 'sku' | 'gtin'>,
+  ): Promise<void> {
+    const before = { name: old.name, description: old.squareDescription, sku: old.sku, upc: old.gtin };
+    const fields = Object.keys(changed) as (keyof typeof before)[];
+    try {
+      await this.updateItemInSquare(variationIds, Object.fromEntries(fields.map((f) => [f, before[f]])));
+    } catch (error) {
+      this.logger.error(`[PRODUCT] Square kept the edit of ${productId} the app refused; out of sync: ${fields.join(', ')}: ${error}`);
     }
   }
 
