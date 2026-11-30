@@ -174,9 +174,9 @@ export class ExpenseService {
     // A replay's expenses carry "<clientRequestId>:<locationId>" (the column is
     // unique). Found by the prefix, before asking Square: the hours may have
     // changed since (or Square may be down), and the payment was already booked.
-    const replayed = async () => {
+    const replayed = async (db: Pick<Prisma.TransactionClient, 'expense'> = this.prisma) => {
       if (!input.clientRequestId) return [];
-      const existing = await this.prisma.expense.findMany({
+      const existing = await db.expense.findMany({
         where: { clientRequestId: { startsWith: `${input.clientRequestId}:` } },
         orderBy: { createdAt: 'asc' },
       });
@@ -206,10 +206,11 @@ export class ExpenseService {
     let worked: { locationId: string; workedMinutes: number }[];
     if (config?.mode === 'FIXED' && config.homeLocationId) {
       const home = config.homeLocationId;
+      // Access first: the refusal below reveals the fixed salary and home store.
+      input.assertAccess(home);
       if (input.locationId && input.locationId !== home) {
         throw new BadRequestException(`${await input.personName()} tiene sueldo fijo en ${await storeName(home)}; se paga ahí`);
       }
-      input.assertAccess(home);
       // One store with a token minute, so the minute split gives it the whole amount.
       worked = [{ locationId: home, workedMinutes: 1 }];
     } else if (input.locationId) {
@@ -226,6 +227,10 @@ export class ExpenseService {
     // The same lock as /upcoming/:id/pay, so the two paths never book one person twice.
     const result = await this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('payroll-pay'))`;
+      // A copy of this request may have committed while we waited for the lock:
+      // its rows would read as already paid below.
+      const committed = await replayed(tx);
+      if (committed.length) return { created: committed };
       const paid = await tx.expense.findFirst({
         where: {
           type: 'PAYROLL', teamMemberId: input.teamMemberId, locationId: { in: worked.map((s) => s.locationId) },
@@ -253,7 +258,8 @@ export class ExpenseService {
       }
       return { created };
     }).catch(async (error) => {
-      // Two copies of the same replay raced past the lookup above.
+      // Copies of this request are caught by the lookup inside the lock; this is a
+      // key reused by a write outside the lock (createExpense) racing this insert.
       if (keys.length && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         const existing = await replayed();
         if (existing.length) return { created: existing };
