@@ -318,19 +318,29 @@ export class RecurringExpenseService {
     const crid = input.clientRequestId;
 
     // A replay returns what the first request booked (payroll rows carry "<crid>:<person>:<store>").
-    const replayed = async () => {
+    const replayed = async (db: Pick<Prisma.TransactionClient, 'expense'> = this.prisma) => {
       if (!crid) return [];
-      const existing = await this.prisma.expense.findMany({
+      const existing = await db.expense.findMany({
         where: { OR: [{ clientRequestId: crid }, { clientRequestId: { startsWith: `${crid}:` } }] },
         orderBy: { createdAt: 'asc' },
       });
-      if (existing.some((e) => e.recurringExpenseId !== rule.id || e.occurrenceDate?.getTime() !== occurrenceDate.getTime())) {
-        throw new ConflictException('This clientRequestId was already used for a different expense');
+      // Same payment: same occurrence, rows in this rule's store carry this rule, and a payroll row elsewhere (linked to
+      // that store's own rule, as otherStoreRules does) belongs to someone paid here too: pay() always books them here.
+      // ponytail: the key is resent to the other store's rule with only people who worked both stores is not told apart
+      // (the rows are what that store's payment would have booked); store the paid rule in the row key if that matters.
+      const mine = (e: (typeof existing)[number]) => e.recurringExpenseId === rule.id && e.locationId === rule.locationId;
+      const paidHere = new Set(existing.filter(mine).map((e) => e.teamMemberId));
+      if (existing.some((e) => e.occurrenceDate?.getTime() !== occurrenceDate.getTime()
+        || !(mine(e) || (rule.kind === 'PAYROLL' && e.type === 'PAYROLL' && e.teamMemberId && paidHere.has(e.teamMemberId))))) {
+        throw new ConflictException({ success: false, code: 'CLIENT_REQUEST_ID_REUSED', message: 'This clientRequestId was already used for a different expense' });
       }
       return existing;
     };
-    const existing = await replayed();
-    for (const e of existing) if (e.locationId !== rule.locationId) assertAccess(e.locationId);
+    const replay = (rows: Awaited<ReturnType<typeof replayed>>) => {
+      for (const e of rows) if (e.locationId !== rule.locationId) assertAccess(e.locationId);
+      return rows;
+    };
+    const existing = replay(await replayed());
     if (existing.length) return existing;
 
     if (!input.date) refuse('Falta la fecha del pago');
@@ -400,6 +410,8 @@ export class RecurringExpenseService {
     // so two phones paying the same person at once book it once.
     return this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('payroll-pay'))`;
+      const earlier = await replayed(tx); // a copy of this request that committed after our first lookup
+      if (earlier.length) return replay(earlier);
       const clash = await tx.expense.count({ where: {
         type: 'PAYROLL', ...overlaps, OR: rows.map(({ teamMemberId, locationId }) => ({ teamMemberId, locationId })),
       } });

@@ -167,7 +167,11 @@ describe('ExpenseController payroll by store', () => {
   function payrollSetup(stores: { locationId: string | null; workedMinutes: number }[]) {
     const labor = { getPayrollSummary: vi.fn().mockResolvedValue({ stores }) };
     const service = {
-      createPayrollExpenses: vi.fn().mockImplementation(async (input) => (await input.hours()).map((s: { locationId: string }) => ({ ...s, amount: { toString: () => '1' } }))),
+      createPayrollExpenses: vi.fn().mockImplementation(async (input) => {
+        const worked = await input.hours();
+        for (const s of worked) input.assertAccess(s.locationId);
+        return worked.map((s: { locationId: string }) => ({ ...s, amount: { toString: () => '1' } }));
+      }),
     };
     return { labor, service, controller: new ExpenseController(service as any, labor as any) };
   }
@@ -230,6 +234,36 @@ describe('ExpenseController payroll by store', () => {
       should: 'refuse rather than return Norte\'s expense',
       actual: await outcome(controller.createPayrollExpense({ ...body, clientRequestId: 'k' }, requestAs('MANAGER'))),
       expected: 'No tienes acceso a esta sucursal',
+    });
+  });
+
+  test('a locationId that is not text', async () => {
+    const { service, controller } = payrollSetup([{ locationId: 'centro', workedMinutes: 60 }]);
+
+    assert({
+      given: 'a locationId that is a number, an object or an array',
+      should: 'refuse with a 400 before the service is called',
+      actual: [
+        ...(await Promise.all([5, { id: 'x' }, ['centro']].map((locationId) =>
+          controller.createPayrollExpense({ ...body, locationId } as any, requestAs('OWNER')).then(() => 'done', (e: any) => `${e.getStatus()} ${e.response?.message}`)))),
+        service.createPayrollExpenses.mock.calls.length,
+      ],
+      expected: [...Array(3).fill('400 locationId debe ser texto'), 0],
+    });
+  });
+
+  test('an empty or absent locationId', async () => {
+    const { service, controller } = payrollSetup([{ locationId: 'centro', workedMinutes: 60 }]);
+
+    await controller.createPayrollExpense({ ...body, locationId: '' }, requestAs('OWNER'));
+    await controller.createPayrollExpense(body, requestAs('OWNER'));
+    await controller.createPayrollExpense({ ...body, locationId: null } as any, requestAs('OWNER'));
+
+    assert({
+      given: 'an empty string, no locationId and a null one',
+      should: 'pass undefined (all stores)',
+      actual: service.createPayrollExpenses.mock.calls.map((c) => c[0].locationId),
+      expected: [undefined, undefined, undefined],
     });
   });
 });
