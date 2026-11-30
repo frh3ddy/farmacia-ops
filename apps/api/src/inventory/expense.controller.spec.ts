@@ -236,4 +236,34 @@ describe('ExpenseController payroll by store', () => {
       expected: 'No tienes acceso a esta sucursal',
     });
   });
+
+  test('a locationId that is not text', async () => {
+    const { service, controller } = payrollSetup([{ locationId: 'centro', workedMinutes: 60 }]);
+
+    assert({
+      given: 'a locationId that is a number, an object or an array',
+      should: 'refuse with a 400 before the service is called',
+      actual: [
+        ...(await Promise.all([5, { id: 'x' }, ['centro']].map((locationId) =>
+          controller.createPayrollExpense({ ...body, locationId } as any, requestAs('OWNER')).then(() => 'done', (e: any) => `${e.getStatus()} ${e.response?.message}`)))),
+        service.createPayrollExpenses.mock.calls.length,
+      ],
+      expected: [...Array(3).fill('400 locationId debe ser texto'), 0],
+    });
+  });
+
+  test('an empty or absent locationId', async () => {
+    const { service, controller } = payrollSetup([{ locationId: 'centro', workedMinutes: 60 }]);
+
+    await controller.createPayrollExpense({ ...body, locationId: '' }, requestAs('OWNER'));
+    await controller.createPayrollExpense(body, requestAs('OWNER'));
+    await controller.createPayrollExpense({ ...body, locationId: null } as any, requestAs('OWNER'));
+
+    assert({
+      given: 'an empty string, no locationId and a null one',
+      should: 'pass undefined (all stores)',
+      actual: service.createPayrollExpenses.mock.calls.map((c) => c[0].locationId),
+      expected: [undefined, undefined, undefined],
+    });
+  });
 });

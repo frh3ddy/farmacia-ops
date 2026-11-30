@@ -426,6 +426,34 @@ describe('ExpenseService payroll guards (ask 25)', () => {
     });
   });
 
+  test('the name for a 409 is asked after the lock is let go', async () => {
+    const centro = await newLocation();
+    const { input } = pay([{ locationId: centro, workedMinutes: 60 }]);
+    await prisma.expense.create({ data: {
+      locationId: centro, type: 'PAYROLL', amount: 500, date: new Date('2026-12-05'), teamMemberId: input.teamMemberId,
+      periodStart: new Date('2026-12-01'), periodEnd: new Date('2026-12-07'),
+    } });
+    // personName asks Square; it must not hold the payroll lock (or the 5 s transaction) while it waits.
+    let txOpen = false;
+    const original = prisma.$transaction.bind(prisma);
+    const spy = vi.spyOn(prisma, '$transaction').mockImplementation(((fn: never) => {
+      txOpen = true;
+      return original(fn).finally(() => { txOpen = false; });
+    }) as never);
+    const askedDuringTx: boolean[] = [];
+    const personName = async () => { askedDuringTx.push(txOpen); return 'Karla Ruiz'; };
+
+    const result = await service.createPayrollExpenses({ ...input, personName }).then(() => 'done', (e) => [e.getStatus?.(), e.message]);
+    spy.mockRestore();
+
+    assert({
+      given: 'an overlapping payment found inside the payroll lock',
+      should: 'refuse with the same 409, asking the name only once the transaction is closed',
+      actual: [result, askedDuringTx],
+      expected: [[409, 'Ya se le pagó a Karla Ruiz en Centro por un periodo que se cruza'], [false]],
+    });
+  });
+
   test('a replay is not a double pay', async () => {
     const centro = await newLocation();
     const { input } = pay([{ locationId: centro, workedMinutes: 60 }], { clientRequestId: `guard-${Math.random()}` });
