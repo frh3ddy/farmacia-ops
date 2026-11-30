@@ -324,7 +324,14 @@ export class RecurringExpenseService {
         where: { OR: [{ clientRequestId: crid }, { clientRequestId: { startsWith: `${crid}:` } }] },
         orderBy: { createdAt: 'asc' },
       });
-      if (existing.some((e) => e.recurringExpenseId !== rule.id || e.occurrenceDate?.getTime() !== occurrenceDate.getTime())) {
+      // Same payment: same occurrence, rows in this rule's store carry this rule, and a payroll row elsewhere (linked to
+      // that store's own rule, as otherStoreRules does) belongs to someone paid here too: pay() always books them here.
+      // ponytail: the key is resent to the other store's rule with only people who worked both stores is not told apart
+      // (the rows are what that store's payment would have booked); store the paid rule in the row key if that matters.
+      const mine = (e: (typeof existing)[number]) => e.recurringExpenseId === rule.id && e.locationId === rule.locationId;
+      const paidHere = new Set(existing.filter(mine).map((e) => e.teamMemberId));
+      if (existing.some((e) => e.occurrenceDate?.getTime() !== occurrenceDate.getTime()
+        || !(mine(e) || (rule.kind === 'PAYROLL' && e.type === 'PAYROLL' && e.teamMemberId && paidHere.has(e.teamMemberId))))) {
         throw new ConflictException('This clientRequestId was already used for a different expense');
       }
       return existing;

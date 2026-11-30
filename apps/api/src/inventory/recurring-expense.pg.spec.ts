@@ -617,6 +617,55 @@ describe('RecurringExpenseService pay', () => {
         expected: ['Ya se le pagó a Ana en Norte por un periodo que se cruza', 1],
       });
     });
+
+    test('the payment resent after linking a row to Norte', async () => {
+      const { centro, norte, ana, staff } = await setup();
+      const norteNomina = await weekly(norte);
+      const centroNomina = (await prisma.recurringExpense.findFirst({ where: { locationId: centro } }))!;
+      const body = { date: '2026-11-21', includeOtherStores: true, clientRequestId: `nomina-resend-${centro}` };
+      const pay = () => service.pay(`${centroNomina.id}:2026-11-21`, body, { staff, assertAccess: () => undefined });
+      const first = await pay();
+      const again = await pay().then((rows) => rows.map((e) => e.id), (e: Error) => e.message);
+
+      assert({
+        given: "Centro's payroll with Ana's Norte hours linked to Norte's rule, sent again (its response was lost)",
+        should: 'return the rows the first one booked, and book nothing more',
+        actual: [first.map((e) => e.recurringExpenseId), again, await prisma.expense.count({ where: { teamMemberId: ana } })],
+        expected: [[centroNomina.id, norteNomina.id], first.map((e) => e.id), 2],
+      });
+    });
+
+    test('a request id already used for another payment', async () => {
+      const { centro, norte, ana } = await setup();
+      const beto = `beto-${centro}`; // Centro only, so Norte's own payroll would never book him
+      const staff = async () => [
+        { teamMemberId: ana, name: 'Ana', shifts: [{ date: '2026-11-15', locationId: centro, workedMinutes: 60, cost: 50 }, { date: '2026-11-16', locationId: norte, workedMinutes: 180, cost: 150 }] },
+        { teamMemberId: beto, name: 'Beto', shifts: [{ date: '2026-11-15', locationId: centro, workedMinutes: 60, cost: 50 }] },
+      ];
+      const norteNomina = await weekly(norte);
+      const centroNomina = (await prisma.recurringExpense.findFirst({ where: { locationId: centro } }))!;
+      const otherCentroNomina = await weekly(centro, { name: 'Nómina 2' });
+      const renta = await service.createRule(rent(centro, { startDate: '2026-11-01' }));
+      const ctx = { staff, assertAccess: () => undefined };
+      const key = `nomina-reused-${centro}`;
+      await service.pay(`${centroNomina.id}:2026-11-21`, { date: '2026-11-21', includeOtherStores: true, clientRequestId: key }, ctx);
+      await service.pay(`${renta.id}:2026-11-01`, { date: '2026-11-02', clientRequestId: `renta-${centro}` }, ctx);
+      const reuse = (occurrence: string, clientRequestId = key) =>
+        outcome(service.pay(occurrence, { date: '2026-11-21', includeOtherStores: true, clientRequestId }, ctx));
+
+      assert({
+        given: "Centro's payroll key sent for another payroll rule at Centro, another week, Centro's rent, Norte's payroll; and the rent key sent for payroll",
+        should: 'refuse each as a different expense',
+        actual: [
+          await reuse(`${otherCentroNomina.id}:2026-11-21`),
+          await reuse(`${centroNomina.id}:2026-11-28`),
+          await reuse(`${renta.id}:2026-12-01`),
+          await reuse(`${norteNomina.id}:2026-11-21`),
+          await reuse(`${centroNomina.id}:2026-11-21`, `renta-${centro}`),
+        ],
+        expected: Array(5).fill('This clientRequestId was already used for a different expense'),
+      });
+    });
   });
 
   test('an empty list of people', async () => {
