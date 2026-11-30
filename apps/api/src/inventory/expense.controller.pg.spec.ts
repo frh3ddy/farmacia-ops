@@ -111,4 +111,19 @@ describe('ExpenseController POST /expenses/payroll', () => {
       expected: [[403, 'No tienes acceso a esta sucursal'], 0],
     });
   });
+
+  test('an id that is not a store', async () => {
+    const centro = await newLocation('Centro');
+    const body = payBody({ locationId: crypto.randomUUID() });
+    const controller = new ExpenseController(new ExpenseService(prisma), square([{ locationId: centro, workedMinutes: 60 }]) as any);
+    const owner = { employee: { id: 'o1' }, currentLocation: { role: 'OWNER', locationId: centro }, accessibleLocations: [] } as any;
+    const status = (user: any) => controller.createPayrollExpense(body, user).then(() => 'done', (e) => [e.getStatus(), e.message]);
+
+    assert({
+      given: "an unknown locationId from a one-store manager, then from the owner",
+      should: "give the manager the same 403 as a real store they don't run (no probing which ids exist), and the owner a 404",
+      actual: [await status(managerOf(centro)), await status(owner)],
+      expected: [[403, 'No tienes acceso a esta sucursal'], [404, 'Sucursal no encontrada']],
+    });
+  });
 });
