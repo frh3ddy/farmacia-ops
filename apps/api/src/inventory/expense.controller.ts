@@ -224,6 +224,9 @@ export class ExpenseController {
         HttpStatus.BAD_REQUEST
       );
     }
+    if (body.locationId != null && typeof body.locationId !== 'string') {
+      throw new HttpException({ success: false, message: 'locationId debe ser texto' }, HttpStatus.BAD_REQUEST);
+    }
     const expenses = await this.expenseService.createPayrollExpenses({
       teamMemberId: body.teamMemberId,
       periodStart: body.periodStart,

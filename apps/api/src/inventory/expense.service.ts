@@ -205,6 +205,7 @@ export class ExpenseService {
         throw new BadRequestException(`${await input.personName()} tiene sueldo fijo en ${await storeName(home)}; se paga ahí`);
       }
       input.assertAccess(home);
+      // One store with a token minute, so the minute split gives it the whole amount.
       worked = [{ locationId: home, workedMinutes: 1 }];
     } else if (input.locationId) {
       input.assertAccess(input.locationId);
@@ -219,7 +220,7 @@ export class ExpenseService {
 
     const cents = split(BigInt(new Prisma.Decimal(input.amount).mul(100).toFixed(0)), worked.map((s) => BigInt(s.workedMinutes)));
     // The same lock as /upcoming/:id/pay, so the two paths never book one person twice.
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('payroll-pay'))`;
       const paid = await tx.expense.findFirst({
         where: {
@@ -228,32 +229,37 @@ export class ExpenseService {
         },
         select: { locationId: true, location: { select: { name: true } } },
       });
-      if (paid) {
-        throw new ConflictException(`Ya se le pagó a ${await input.personName()} en ${paid.location?.name} por un periodo que se cruza`);
-      }
+      // The name comes from Square: ask it after the lock is let go (below).
+      if (paid) return { paidAt: paid.location?.name };
       const created = [];
-      for (const [i, s] of worked.entries()) created.push(await tx.expense.create({
-      data: {
-        locationId: s.locationId,
-        type: 'PAYROLL',
-        amount: new Prisma.Decimal(cents[i].toString()).div(100),
-        date: input.date,
-        ...period,
-        teamMemberId: input.teamMemberId,
-        reference: input.reference,
-        createdBy: input.createdBy,
-        clientRequestId: keys[i],
-      },
-    }));
-      return created;
+      for (const [i, s] of worked.entries()) {
+        created.push(await tx.expense.create({
+          data: {
+            locationId: s.locationId,
+            type: 'PAYROLL',
+            amount: new Prisma.Decimal(cents[i].toString()).div(100),
+            date: input.date,
+            ...period,
+            teamMemberId: input.teamMemberId,
+            reference: input.reference,
+            createdBy: input.createdBy,
+            clientRequestId: keys[i],
+          },
+        }));
+      }
+      return { created };
     }).catch(async (error) => {
       // Two copies of the same replay raced past the lookup above.
       if (keys.length && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         const existing = await replayed();
-        if (existing.length) return existing;
+        if (existing.length) return { created: existing };
       }
       throw error;
     });
+    if ('paidAt' in result) {
+      throw new ConflictException(`Ya se le pagó a ${await input.personName()} en ${result.paidAt} por un periodo que se cruza`);
+    }
+    return result.created;
   }
 
   // --------------------------------------------------------------------------
