@@ -254,6 +254,36 @@ describe('ExpenseService payroll by store', () => {
     });
   });
 
+  test('the first send and its replay arriving at once', async () => {
+    const centro = await newLocation();
+    const norte = await newLocation('Norte');
+    const input = payroll([{ locationId: centro, workedMinutes: 60 }, { locationId: norte, workedMinutes: 60 }], { clientRequestId: `pay-race-${centro}` });
+    // Both copies look up the request id before either has committed.
+    const original = prisma.expense.findMany.bind(prisma.expense);
+    let lookups = 0;
+    let bothLooked!: () => void;
+    const gate = new Promise<void>((resolve) => { bothLooked = resolve; });
+    const spy = vi.spyOn(prisma.expense, 'findMany').mockImplementation((async (args: never) => {
+      const rows = await original(args);
+      if (++lookups === 2) bothLooked();
+      if (lookups <= 2) await gate;
+      return rows;
+    }) as never);
+
+    const ids = (rows: { id: string }[]) => rows.map((e) => e.id).sort();
+    const settled = await Promise.allSettled([service.createPayrollExpenses(input), service.createPayrollExpenses(input)]);
+    spy.mockRestore();
+    const [first, second] = settled.map((s) => (s.status === 'fulfilled' ? ids(s.value) : s.reason.message));
+    const stored = ids(await prisma.expense.findMany({ where: { teamMemberId: input.teamMemberId } }));
+
+    assert({
+      given: 'a payroll payment and its offline-queue replay, both past the request-id lookup before either commits',
+      should: 'record the expenses once and return those rows to both',
+      actual: [first, second, lookups >= 2],
+      expected: [stored, stored, true],
+    });
+  });
+
   test('a replay after the hours changed in Square', async () => {
     const centro = await newLocation();
     const norte = await newLocation('Norte');

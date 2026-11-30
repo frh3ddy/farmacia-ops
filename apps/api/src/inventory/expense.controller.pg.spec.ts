@@ -112,6 +112,27 @@ describe('ExpenseController POST /expenses/payroll', () => {
     });
   });
 
+  test("a manager paying a fixed-salary person from another store", async () => {
+    const centro = await newLocation('Centro');
+    const norte = await newLocation('Norte');
+    const body = payBody({ locationId: centro });
+    await prisma.payrollConfig.create({ data: { teamMemberId: body.teamMemberId, mode: 'FIXED', fixedAmount: 400, homeLocationId: norte } });
+    let namesAsked = 0;
+    const labor = { ...square([]), listTeamMembers: async () => { namesAsked++; return [{ id: body.teamMemberId, fullName: 'Karla Ruiz' }]; } };
+    const controller = new ExpenseController(new ExpenseService(prisma), labor as any);
+
+    assert({
+      given: "a manager of Centro only, naming Centro for a person paid fixed at Norte",
+      should: "refuse with the access 403 (not reveal the fixed salary or home store), book nothing, and not ask for the name",
+      actual: [
+        await controller.createPayrollExpense(body, managerOf(centro)).then(() => 'done', (e) => [e.getStatus(), e.message]),
+        await prisma.expense.count({ where: { teamMemberId: body.teamMemberId } }),
+        namesAsked,
+      ],
+      expected: [[403, 'No tienes acceso a esta sucursal'], 0, 0],
+    });
+  });
+
   test('an id that is not a store', async () => {
     const centro = await newLocation('Centro');
     const body = payBody({ locationId: crypto.randomUUID() });
