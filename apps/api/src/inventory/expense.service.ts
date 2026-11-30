@@ -194,7 +194,12 @@ export class ExpenseService {
     const period = periodData(input.periodStart ?? null, input.periodEnd ?? null);
     if (!period.periodStart) throw new BadRequestException('El periodo necesita inicio y fin');
     const storeName = async (id: string) => (await this.prisma.location.findUnique({ where: { id }, select: { name: true } }))?.name;
-    if (input.locationId && !(await storeName(input.locationId))) throw new NotFoundException('Sucursal no encontrada');
+    if (input.locationId) {
+      // Access first: a payer without access gets the same 403 for an unknown id
+      // as for a real store they can't reach, so ids can't be probed.
+      input.assertAccess(input.locationId);
+      if (!(await storeName(input.locationId))) throw new NotFoundException('Sucursal no encontrada');
+    }
 
     // A fixed salary is booked whole at the home store, without asking Square.
     const config = await this.prisma.payrollConfig.findUnique({ where: { teamMemberId: input.teamMemberId } });
@@ -208,7 +213,6 @@ export class ExpenseService {
       // One store with a token minute, so the minute split gives it the whole amount.
       worked = [{ locationId: home, workedMinutes: 1 }];
     } else if (input.locationId) {
-      input.assertAccess(input.locationId);
       worked = (await input.hours()).filter((s) => s.locationId === input.locationId && s.workedMinutes > 0);
       if (!worked.length) throw new BadRequestException(`Sin horas registradas en ${await storeName(input.locationId)} en el periodo`);
     } else {
