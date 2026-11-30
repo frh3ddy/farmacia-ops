@@ -332,7 +332,7 @@ export class RecurringExpenseService {
       const paidHere = new Set(existing.filter(mine).map((e) => e.teamMemberId));
       if (existing.some((e) => e.occurrenceDate?.getTime() !== occurrenceDate.getTime()
         || !(mine(e) || (rule.kind === 'PAYROLL' && e.type === 'PAYROLL' && e.teamMemberId && paidHere.has(e.teamMemberId))))) {
-        throw new ConflictException('This clientRequestId was already used for a different expense');
+        throw new ConflictException({ success: false, code: 'CLIENT_REQUEST_ID_REUSED', message: 'This clientRequestId was already used for a different expense' });
       }
       return existing;
     };

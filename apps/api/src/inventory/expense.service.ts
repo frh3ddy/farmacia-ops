@@ -145,7 +145,7 @@ export class ExpenseService {
       && existing.type === input.type
       && existing.amount.equals(input.amount);
     if (!sameRequest) {
-      throw new ConflictException('This clientRequestId was already used for a different expense');
+      throw new ConflictException({ success: false, code: 'CLIENT_REQUEST_ID_REUSED', message: 'This clientRequestId was already used for a different expense' });
     }
     return existing;
   }
@@ -183,7 +183,7 @@ export class ExpenseService {
       // A replay repeats its request: same person, same total.
       const total = existing.reduce((sum, e) => sum.add(e.amount), new Prisma.Decimal(0));
       if (existing.length && (existing.some((e) => e.teamMemberId !== input.teamMemberId) || !total.equals(input.amount))) {
-        throw new ConflictException('This clientRequestId was already used for a different expense');
+        throw new ConflictException({ success: false, code: 'CLIENT_REQUEST_ID_REUSED', message: 'This clientRequestId was already used for a different expense' });
       }
       return existing;
     };
