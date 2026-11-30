@@ -23,6 +23,7 @@ const newLocation = async (name = 'Centro') =>
 
 /** 'done', or the refusal's message. */
 const outcome = (promise: Promise<unknown>) => promise.then(() => 'done', (e: Error) => e.message);
+const refusal = (promise: Promise<unknown>) => promise.then(() => 'done', (e: { getStatus?: () => number; response?: { code?: string } }) => [e.getStatus?.(), e.response?.code]);
 
 const invalidAmountMessage = 'El monto del gasto debe ser un número mayor que cero';
 
@@ -79,6 +80,15 @@ describe('ExpenseService request ids', () => {
       should: 'refuse each instead of returning the original expense',
       actual: outcomes,
       expected: Array(3).fill('This clientRequestId was already used for a different expense'),
+    });
+
+    assert({
+      given: 'the same reused request ids',
+      should: 'answer 409 with the code CLIENT_REQUEST_ID_REUSED',
+      actual: [
+        ...(await Promise.all([{ locationId: norte }, { type: 'UTILITIES' as const }, { amount: 501 }].map((a) => refusal(service.createExpense({ ...request, ...a }))))),
+      ],
+      expected: Array(3).fill([409, 'CLIENT_REQUEST_ID_REUSED']),
     });
   });
 
@@ -320,6 +330,15 @@ describe('ExpenseService payroll by store', () => {
         await outcome(service.createPayrollExpenses({ ...input, teamMemberId: 'someone-else' })),
       ],
       expected: Array(2).fill('This clientRequestId was already used for a different expense'),
+    });
+
+    assert({
+      given: 'the payroll request id reused',
+      should: 'answer 409 with the code CLIENT_REQUEST_ID_REUSED',
+      actual: [
+        await refusal(service.createPayrollExpenses({ ...input, amount: 999 })),
+      ],
+      expected: Array(1).fill([409, 'CLIENT_REQUEST_ID_REUSED']),
     });
   });
 });

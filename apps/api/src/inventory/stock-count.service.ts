@@ -215,7 +215,7 @@ export class StockCountService {
     const entry = await this.prisma.stockCountEntry.findUnique({ where: { clientRequestId: input.clientRequestId } });
     if (!entry) return null;
     if (entry.stockCountId !== id || entry.productId !== input.productId || entry.countedQuantity !== input.countedQuantity) {
-      throw new ConflictException('Este clientRequestId ya se usó para otro conteo');
+      throw new ConflictException({ success: false, code: 'CLIENT_REQUEST_ID_REUSED', message: 'Este clientRequestId ya se usó para otro conteo' });
     }
     return { entry, adjustment: null, inventoryImpact: null, squareSync: undefined };
   }

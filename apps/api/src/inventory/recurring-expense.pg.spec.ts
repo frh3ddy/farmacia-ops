@@ -23,6 +23,7 @@ const newLocation = async (name = 'Centro') =>
 
 /** 'done', or the refusal's message. */
 const outcome = (promise: Promise<unknown>) => promise.then(() => 'done', (e: Error) => e.message);
+const refusal = (promise: Promise<unknown>) => promise.then(() => 'done', (e: { getStatus?: () => number; response?: { code?: string } }) => [e.getStatus?.(), e.response?.code]);
 
 /** A valid monthly rent rule; override any field. */
 const rent = (locationId: string | null, overrides: Record<string, unknown> = {}) => ({
@@ -664,6 +665,19 @@ describe('RecurringExpenseService pay', () => {
           await reuse(`${centroNomina.id}:2026-11-21`, `renta-${centro}`),
         ],
         expected: Array(5).fill('This clientRequestId was already used for a different expense'),
+      });
+
+      assert({
+        given: 'the same five reused keys',
+        should: 'answer 409 with the code CLIENT_REQUEST_ID_REUSED',
+        actual: [
+          await refusal(service.pay(`${otherCentroNomina.id}:2026-11-21`, { date: '2026-11-21', includeOtherStores: true, clientRequestId: key }, ctx)),
+          await refusal(service.pay(`${centroNomina.id}:2026-11-28`, { date: '2026-11-21', includeOtherStores: true, clientRequestId: key }, ctx)),
+          await refusal(service.pay(`${renta.id}:2026-12-01`, { date: '2026-11-21', includeOtherStores: true, clientRequestId: key }, ctx)),
+          await refusal(service.pay(`${norteNomina.id}:2026-11-21`, { date: '2026-11-21', includeOtherStores: true, clientRequestId: key }, ctx)),
+          await refusal(service.pay(`${centroNomina.id}:2026-11-21`, { date: '2026-11-21', includeOtherStores: true, clientRequestId: `renta-${centro}` }, ctx)),
+        ],
+        expected: Array(5).fill([409, 'CLIENT_REQUEST_ID_REUSED']),
       });
     });
   });
