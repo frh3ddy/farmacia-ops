@@ -93,6 +93,7 @@ function ruleData(rule: RecurringRuleInput) {
   if (rule.remindDaysBefore != null && ![0, 1, 3, 7].includes(rule.remindDaysBefore)) refuse('El aviso debe ser 0, 1, 3 o 7 días antes');
   if (rule.remindTime != null && !HH_MM.test(rule.remindTime)) refuse('La hora del aviso debe ser HH:mm');
   if (rule.autoPaid && kind !== 'FIXED') refuse('El pago automático solo aplica a montos fijos');
+  if (rule.locationId === '') refuse('Sucursal no válida');
   if (kind === 'PAYROLL' && !rule.locationId) refuse('La nómina recurrente es por sucursal');
 
   return {
@@ -128,7 +129,15 @@ export class RecurringExpenseService {
   constructor(private readonly prisma: PrismaService) {}
 
   async createRule(input: RecurringRuleInput, createdBy?: string) {
-    return this.prisma.recurringExpense.create({ data: { ...ruleData(input), createdBy } });
+    const data = ruleData(input);
+    return this.prisma.recurringExpense.create({ data: { ...data, createdBy } }).catch((e) => this.payrollTaken(e, data.locationId));
+  }
+
+  /** RecurringExpense_one_payroll_per_location (partial unique index): a store has one payroll rule. */
+  private async payrollTaken(error: unknown, locationId: string | null): Promise<never> {
+    if (!(error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002')) throw error;
+    const store = locationId ? await this.prisma.location.findUnique({ where: { id: locationId }, select: { name: true } }) : null;
+    throw new ConflictException({ success: false, code: 'PAYROLL_RULE_EXISTS', message: `Ya hay una nómina en ${store?.name ?? 'esta sucursal'}` });
   }
 
   async getRule(id: string) {
@@ -141,7 +150,8 @@ export class RecurringExpenseService {
   async updateRule(id: string, changes: RecurringRuleInput) {
     const current = await this.getRule(id);
     const defined = Object.fromEntries(Object.entries(changes).filter(([, v]) => v !== undefined));
-    return this.prisma.recurringExpense.update({ where: { id }, data: ruleData({ ...asInput(current), ...defined }) });
+    const data = ruleData({ ...asInput(current), ...defined });
+    return this.prisma.recurringExpense.update({ where: { id }, data }).catch((e) => this.payrollTaken(e, data.locationId));
   }
 
   /** Its payments stay, unlinked (onDelete: SetNull). */
