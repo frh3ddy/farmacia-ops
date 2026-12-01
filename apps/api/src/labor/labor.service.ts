@@ -590,7 +590,11 @@ export class LaborService {
       ({ timecard } = await this.getSquareClient().labor.retrieveTimecard({ id: shiftId }));
     } catch (error) {
       if (isNotFound(error)) throw this.timecardNotFound(shiftId);
-      throw error;
+      this.logger.error(`[LABOR] Failed to read timecard ${shiftId}`, error);
+      throw new HttpException(
+        { success: false, message: 'No pudimos leer el turno en Square; inténtalo de nuevo' },
+        HttpStatus.BAD_GATEWAY,
+      );
     }
     if (!timecard) throw this.timecardNotFound(shiftId);
     const stores = await this.prisma.location.findMany({ select: { id: true, squareId: true, name: true } });
