@@ -44,7 +44,8 @@
     "dev:worker": "npm run start:dev --workspace=apps/worker",
     "dev:web": "npm run dev --workspace=apps/web",
     "prisma:dev": "npx prisma migrate dev",
-    "db:down": "docker compose down"
+    "db:down": "docker compose down",
+    "prove": "bash scripts/prove-fails.sh"
   },
   "dependencies": {
     "@arcships/light-ocr": "^0.5.7",
