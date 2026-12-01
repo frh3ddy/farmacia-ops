@@ -121,4 +121,18 @@ describe('LaborController shift edits and store access', () => {
       expected: ['oriente', 'Oriente', 200, [[{ id: 'tc-1' }]], 404, 404],
     });
   });
+
+  test('Square down while reading the shift', async () => {
+    const { labor, requestAs, edit, remove } = setupShift();
+    labor.retrieveTimecard.mockRejectedValue(new SquareError({ message: 'Internal', statusCode: 500 }));
+    const owner = requestAs('OWNER', 'lolita');
+    const answer = (p: Promise<unknown>) => p.then(() => 'done', (e) => [e.getStatus?.(), e.getResponse?.().message]);
+
+    assert({
+      given: 'Square failing to return the shift, on an edit and on a delete',
+      should: 'answer a Spanish 502 for both and send no change to Square',
+      actual: [await answer(edit(owner)), await answer(remove(owner)), labor.updateTimecard.mock.calls.length, labor.deleteTimecard.mock.calls.length],
+      expected: [[502, 'No pudimos leer el turno en Square; inténtalo de nuevo'], [502, 'No pudimos leer el turno en Square; inténtalo de nuevo'], 0, 0],
+    });
+  });
 });
