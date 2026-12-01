@@ -92,6 +92,8 @@ const isNotFound = (error: unknown) => error instanceof SquareError && error.sta
 // Service
 // ============================================================================
 
+const badRequest = (message: string) => new HttpException({ success: false, message }, HttpStatus.BAD_REQUEST);
+
 @Injectable()
 export class LaborService {
   private readonly logger = new Logger(LaborService.name);
@@ -536,67 +538,65 @@ export class LaborService {
   async updateShiftTimes(
     shiftId: string,
     updates: { startAt?: string; endAt?: string | null },
+    assertAccess: (locationId: string) => void,
   ) {
-    if (!shiftId) {
-      throw new HttpException(
-        { success: false, message: 'shiftId is required' },
-        HttpStatus.BAD_REQUEST,
-      );
-    }
-
     if (updates.startAt === undefined && updates.endAt === undefined) {
-      throw new HttpException(
-        { success: false, message: 'Indica la hora de entrada, la de salida o ambas' },
-        HttpStatus.BAD_REQUEST,
-      );
+      throw badRequest('Indica la hora de entrada, la de salida o ambas');
     }
-
     const client = this.getSquareClient();
+    const { timecard, store } = await this.shiftAt(shiftId, assertAccess);
+
+    const startAt = updates.startAt ?? timecard.startAt;
+    const endAt = updates.endAt !== undefined ? updates.endAt : (timecard.endAt ?? null);
+    const start = Date.parse(startAt ?? '');
+    const end = endAt === null ? null : Date.parse(endAt);
+    if (isNaN(start) || (end !== null && isNaN(end))) {
+      throw badRequest('Hora no válida: usa fecha y hora con zona, p. ej. 2026-10-20T09:00:00-06:00');
+    }
+    if (end === null && timecard.endAt) throw badRequest('Un turno cerrado necesita hora de salida');
+    if (end !== null && end <= start) throw badRequest('La salida debe ser después de la entrada');
+    // ponytail: one minute of slack for a phone clock a little ahead; widen it if real clocks drift more.
+    if (Math.max(start, end ?? 0) > Date.now() + 60_000) throw badRequest('No puedes registrar horas futuras');
 
     try {
-      const { timecard } = await client.labor.retrieveTimecard({ id: shiftId });
-      if (!timecard) {
-        throw this.timecardNotFound(shiftId);
-      }
-
       // Square requires full precision RFC3339 with offset; seconds are
       // truncated by Square. The version guards against a concurrent edit.
       const result = await client.labor.updateTimecard({
         id: shiftId,
-        timecard: {
-          ...timecard,
-          startAt: updates.startAt ?? timecard.startAt,
-          endAt: updates.endAt !== undefined ? (updates.endAt ?? null) : timecard.endAt,
-          version: timecard.version,
-        },
+        timecard: { ...timecard, startAt, endAt, version: timecard.version },
       });
-
       const saved = result.timecard;
-      if (!saved) {
-        throw new Error('Square did not return the updated timecard');
-      }
+      if (!saved) throw new Error('Square did not return the updated timecard');
 
-      const timeZone = saved.timezone || DEFAULT_TIMEZONE;
       const rateCents =
-        saved.wage?.hourlyRate?.amount != null
-          ? Number(saved.wage.hourlyRate.amount)
-          : DEFAULT_HOURLY_RATE_CENTS;
-
-      return this.toShiftSummary(
-        saved,
-        timeZone,
-        rateCents,
-        saved.wage?.hourlyRate?.currency || 'USD',
-      );
+        saved.wage?.hourlyRate?.amount != null ? Number(saved.wage.hourlyRate.amount) : DEFAULT_HOURLY_RATE_CENTS;
+      return this.toShiftSummary(saved, saved.timezone || DEFAULT_TIMEZONE, rateCents, saved.wage?.hourlyRate?.currency || 'USD', store);
     } catch (error) {
       if (error instanceof HttpException) throw error;
       if (isNotFound(error)) throw this.timecardNotFound(shiftId);
       this.logger.error(`[LABOR] Failed to update timecard ${shiftId}`, error);
       throw new HttpException(
-        { success: false, message: 'Failed to update shift in Square' },
+        { success: false, message: 'Square no aceptó el cambio del turno; no se cambió nada' },
         HttpStatus.BAD_GATEWAY,
       );
     }
+  }
+
+  /** The timecard and our store for it, once the caller may touch that store (404 for an unknown id). */
+  private async shiftAt(shiftId: string, assertAccess: (locationId: string) => void) {
+    if (!shiftId) throw badRequest('shiftId is required');
+    let timecard: Timecard | undefined;
+    try {
+      ({ timecard } = await this.getSquareClient().labor.retrieveTimecard({ id: shiftId }));
+    } catch (error) {
+      if (isNotFound(error)) throw this.timecardNotFound(shiftId);
+      throw error;
+    }
+    if (!timecard) throw this.timecardNotFound(shiftId);
+    const stores = await this.prisma.location.findMany({ select: { id: true, squareId: true, name: true } });
+    const store = stores.find((l) => l.squareId && l.squareId === timecard.locationId);
+    assertAccess(store?.id ?? ''); // a Square location we don't know: only the owner may touch it
+    return { timecard, store: store && { id: store.id, name: store.name } };
   }
 
   private timecardNotFound(id: string): HttpException {
@@ -610,24 +610,16 @@ export class LaborService {
   // Shift deletion (e.g. accidental clock-in)
   // --------------------------------------------------------------------------
 
-  async deleteShift(shiftId: string): Promise<void> {
-    if (!shiftId) {
-      throw new HttpException(
-        { success: false, message: 'shiftId is required' },
-        HttpStatus.BAD_REQUEST,
-      );
-    }
-
-    const client = this.getSquareClient();
-
+  async deleteShift(shiftId: string, assertAccess: (locationId: string) => void): Promise<void> {
+    await this.shiftAt(shiftId, assertAccess);
     try {
-      await client.labor.deleteTimecard({ id: shiftId });
+      await this.getSquareClient().labor.deleteTimecard({ id: shiftId });
     } catch (error) {
       if (error instanceof HttpException) throw error;
       if (isNotFound(error)) throw this.timecardNotFound(shiftId);
       this.logger.error(`[LABOR] Failed to delete timecard ${shiftId}`, error);
       throw new HttpException(
-        { success: false, message: 'Failed to delete shift in Square' },
+        { success: false, message: 'Square no borró el turno; inténtalo de nuevo' },
         HttpStatus.BAD_GATEWAY,
       );
     }
