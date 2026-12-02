@@ -1,6 +1,7 @@
 import { Injectable, Logger, BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { listLimit } from './list-limit';
+import { employeeNames } from './movement-list';
 import { split, expensePeriodOverlaps, expenseShareDecimal, expenseSharesByMonth, reportDays } from './expense-period';
 import { Prisma, ExpenseType } from '@prisma/client';
 
@@ -325,7 +326,14 @@ export class ExpenseService {
       throw new NotFoundException(`Expense ${id} not found`);
     }
 
-    return expense;
+    const [named] = await this.withCreatorNames([expense]);
+    return named;
+  }
+
+  /** Who recorded each expense, by name (null when unknown). */
+  private async withCreatorNames<T extends { createdBy: string | null }>(rows: T[]) {
+    const nameOf = await employeeNames(this.prisma, rows.map((r) => r.createdBy));
+    return rows.map((r) => ({ ...r, createdByName: nameOf(r.createdBy) }));
   }
 
   // --------------------------------------------------------------------------
@@ -341,7 +349,7 @@ export class ExpenseService {
   }) {
     const { locationId, type, startDate, endDate, isPaid, limit } = options;
 
-    return this.prisma.expense.findMany({
+    const expenses = await this.prisma.expense.findMany({
       where: {
         ...locationWhere(locationId),
         ...(type && { type }),
@@ -354,6 +362,7 @@ export class ExpenseService {
       orderBy: { date: 'desc' },
       take: listLimit(limit),
     });
+    return this.withCreatorNames(expenses);
   }
 
   // --------------------------------------------------------------------------

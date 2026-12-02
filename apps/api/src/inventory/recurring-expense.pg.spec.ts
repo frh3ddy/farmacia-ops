@@ -350,8 +350,8 @@ describe('RecurringExpenseService upcoming', () => {
       should: "list Ana with Centro's hours and Beto's salary, nobody else",
       actual: upcoming.map((o: any) => o.payroll),
       expected: [
-        [{ teamMemberId: id('ana'), name: 'Ana', mode: 'HOURS', minutes: 300, amount: '250.5' }, { teamMemberId: id('beto'), name: 'Beto', mode: 'FIXED', minutes: 0, amount: '3000' }],
-        [{ teamMemberId: id('ana'), name: 'Ana', mode: 'HOURS', minutes: 120, amount: '100' }, { teamMemberId: id('beto'), name: 'Beto', mode: 'FIXED', minutes: 0, amount: '3000' }],
+        [{ teamMemberId: id('ana'), name: 'Ana', mode: 'HOURS', minutes: 300, amount: '250.5', rate: null, otherStores: [] }, { teamMemberId: id('beto'), name: 'Beto', mode: 'FIXED', minutes: 0, amount: '3000', rate: null, otherStores: [] }],
+        [{ teamMemberId: id('ana'), name: 'Ana', mode: 'HOURS', minutes: 120, amount: '100', rate: null, otherStores: [] }, { teamMemberId: id('beto'), name: 'Beto', mode: 'FIXED', minutes: 0, amount: '3000', rate: null, otherStores: [] }],
       ],
     });
 
@@ -392,6 +392,49 @@ describe('RecurringExpenseService upcoming', () => {
       should: 'still list the rent, and the payroll without people or amount, flagged',
       actual: [payrollUnavailable, data.map((o: any) => [o.name, o.dueDate, o.amount, o.payroll])],
       expected: [true, [['Renta', '2026-11-01', '8000', undefined], ['Nómina', '2026-11-28', null, null]]],
+    });
+  });
+
+  test('payroll: rate and unpaid hours at other stores (#22)', async () => {
+    const centro = await newLocation();
+    const norte = await newLocation('Norte');
+    const sur = await newLocation('Sur');
+    const id = (name: string) => `${name}-${centro}`;
+    await service.setPayrollConfig([{ teamMemberId: id('beto'), mode: 'FIXED', fixedAmount: 3000, homeLocationId: centro }]);
+    await service.createRule(rent(centro, { type: 'PAYROLL', name: 'Nómina', kind: 'PAYROLL', amount: null, freq: 'WEEKLY', dayOfMonth: null, weekday: 6, startDate: '2026-11-14' }));
+    const shift = (date: string, locationId: string, workedMinutes: number, cost: number, hourlyRate: number) => ({ date, locationId, workedMinutes, cost, hourlyRate });
+    const staff = vi.fn().mockResolvedValue([
+      { teamMemberId: id('ana'), name: 'Ana', shifts: [
+        shift('2026-11-14', centro, 120, 40, 20), shift('2026-11-15', norte, 418, 174.17, 25), shift('2026-11-16', sur, 60, 25, 25),
+        shift('2026-11-18', centro, 60, 25, 25), shift('2026-11-21', norte, 60, 25, 25),
+      ] },
+      { teamMemberId: id('beto'), name: 'Beto', shifts: [shift('2026-11-15', norte, 60, 25, 25)] },
+    ]);
+    // Ana's Sur hours for the week are already paid at Sur.
+    await prisma.expense.create({ data: {
+      locationId: sur, type: 'PAYROLL', amount: 25, date: new Date('2026-11-21T18:00:00Z'), teamMemberId: id('ana'),
+      periodStart: new Date('2026-11-14T00:00:00Z'), periodEnd: new Date('2026-11-20T00:00:00Z'),
+    } });
+
+    const week = async (canAccess?: (locationId: string) => boolean) =>
+      ((await service.upcoming({ locationId: centro, today: '2026-11-23', days: 0, staff, canAccess })).data.find((o) => o.dueDate === '2026-11-21') as any).payroll
+        .map(({ name, rate, otherStores }: any) => ({ name, rate, otherStores }));
+
+    assert({
+      given: 'Ana by hours at Centro, Norte (unpaid) and Sur (paid), and Beto fixed at Centro, read by the owner',
+      should: "give Ana her period's latest rate and her unpaid Norte part (not the next week's), Beto no rate and no other stores",
+      actual: await week(),
+      expected: [
+        { name: 'Ana', rate: '25', otherStores: [{ locationId: norte, locationName: 'Norte', minutes: 418, amount: '174.17' }] },
+        { name: 'Beto', rate: null, otherStores: [] },
+      ],
+    });
+
+    assert({
+      given: 'a manager of Centro only',
+      should: 'leave out the stores they cannot access',
+      actual: (await week((locationId) => locationId === centro))[0].otherStores,
+      expected: [],
     });
   });
 });

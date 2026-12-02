@@ -51,7 +51,7 @@ export interface PayOccurrenceInput {
 export interface StaffHours {
   teamMemberId: string;
   name: string;
-  shifts: { date: string; locationId: string | null; workedMinutes: number; cost: number }[];
+  shifts: { date: string; locationId: string | null; workedMinutes: number; cost: number; hourlyRate?: number }[];
 }
 
 // ponytail: unpaid payroll older than 8 weeks drops off the list (periods paid in cash
@@ -212,12 +212,13 @@ export class RecurringExpenseService {
    * and amount null, hasPayments (some payroll here overlaps the week, read from
    * the DB) and payrollUnavailable set.
    */
-  async upcoming({ locationId, today, days, staff, futurePayroll = false }: {
+  async upcoming({ locationId, today, days, staff, futurePayroll = false, canAccess = () => true }: {
     locationId?: string | null; // undefined: every store and general; null: general only
     today: string;
     days: number;
     staff: (startDay: string, endDay: string) => Promise<StaffHours[]>;
     futurePayroll?: boolean; // keep payroll weeks that haven't started (the P&L counts their fixed salaries)
+    canAccess?: (locationId: string) => boolean; // which other stores a payroll person's otherStores may show
   }) {
     const rules = await this.prisma.recurringExpense.findMany({
       where: { paused: false, ...(locationId !== undefined && { locationId }) },
@@ -238,7 +239,7 @@ export class RecurringExpenseService {
       this.logger.error('[UPCOMING] Square labor failed; payroll listed without people', error);
       return null;
     });
-    const payrollFor = (await this.payrollPeople(payrollPeriods, squareStaff))?.owed;
+    const payrollFor = (await this.payrollPeople(payrollPeriods, squareStaff, canAccess))?.owed;
     const hasPayments = new Map<string, boolean>(payrollFor ? [] : await Promise.all(occurrences.filter((o) => o.rule.kind === 'PAYROLL')
       .map(async ({ rule, due, period }) => [`${rule.id}:${due}`, await this.anyPayrollPaid(rule.locationId!, period)] as const)));
 
@@ -270,37 +271,65 @@ export class RecurringExpenseService {
    * Who is owed for a store and period: HOURS people with shifts there (their
    * shifts' cost), FIXED people whose home it is (their salary); minus those
    * left out and those already paid. Square is asked once, for the span of all periods.
+   * An HOURS person also carries their latest rate in the period and their
+   * unpaid part at each other store `canAccess` allows (what pay with
+   * includeOtherStores would book); FIXED: rate null, no other stores.
    */
-  private async payrollPeople(periods: { start: string; end: string }[], staff: (s: string, e: string) => Promise<StaffHours[] | null>) {
+  private async payrollPeople(
+    periods: { start: string; end: string }[],
+    staff: (s: string, e: string) => Promise<StaffHours[] | null>,
+    canAccess: (locationId: string) => boolean = () => true,
+  ) {
     if (!periods.length) return { owed: () => [], isPaid: () => false, person: () => undefined };
     const from = periods.reduce((min, p) => (p.start < min ? p.start : min), periods[0].start);
     const to = periods.reduce((max, p) => (p.end > max ? p.end : max), periods[0].end);
-    const [people, configs, paidRows] = await Promise.all([
+    const [people, configs, paidRows, locations] = await Promise.all([
       staff(from, to),
       this.getPayrollConfig(),
       this.prisma.expense.findMany({
         where: { type: 'PAYROLL', teamMemberId: { not: null }, periodStart: { lte: new Date(`${to}T00:00:00Z`) }, periodEnd: { gte: new Date(`${from}T00:00:00Z`) } },
         select: { teamMemberId: true, locationId: true, periodStart: true, periodEnd: true },
       }),
+      this.prisma.location.findMany({ select: { id: true, name: true } }),
     ]);
     if (!people) return null;
     const config = new Map(configs.map((c) => [c.teamMemberId, c]));
+    const storeName = new Map(locations.map((l) => [l.id, l.name]));
     // Paid for a period: any of their payroll payments at that store overlaps it.
     const isPaid = (teamMemberId: string, locationId: string, period: { start: string; end: string }) => paidRows.some((e) =>
       e.teamMemberId === teamMemberId && e.locationId === locationId && dayOf(e.periodStart!) <= period.end && dayOf(e.periodEnd!) >= period.start);
+    const dollars = (cents: number) => new Prisma.Decimal(cents).div(100).toString();
 
     const person = (teamMemberId: string) => people.find((p) => p.teamMemberId === teamMemberId);
     const owed = (locationId: string, period: { start: string; end: string }) => people.flatMap((person) => {
       const c = config.get(person.teamMemberId);
       if (c?.included === false || isPaid(person.teamMemberId, locationId, period)) return [];
-      const here = person.shifts.filter((s) => s.locationId === locationId && s.date >= period.start && s.date <= period.end);
+      const inPeriod = person.shifts.filter((s) => s.date >= period.start && s.date <= period.end);
+      const here = inPeriod.filter((s) => s.locationId === locationId);
       const minutes = here.reduce((sum, s) => sum + s.workedMinutes, 0);
       if (c?.mode === 'FIXED') {
-        return c.homeLocationId === locationId ? [{ teamMemberId: person.teamMemberId, name: person.name, mode: 'FIXED', minutes, amount: c.fixedAmount!.toString() }] : [];
+        return c.homeLocationId === locationId
+          ? [{ teamMemberId: person.teamMemberId, name: person.name, mode: 'FIXED', minutes, amount: c.fixedAmount!.toString(), rate: null, otherStores: [] }]
+          : [];
       }
       if (!minutes) return [];
       const cents = here.reduce((sum, s) => sum + Math.round(s.cost * 100), 0);
-      return [{ teamMemberId: person.teamMemberId, name: person.name, mode: 'HOURS', minutes, amount: new Prisma.Decimal(cents).div(100).toString() }];
+      // Latest rate in the period, as getPayrollSummary reports it.
+      const latest = [...inPeriod].sort((a, b) => b.date.localeCompare(a.date))[0]?.hourlyRate;
+      const others = new Map<string, { minutes: number; cents: number }>();
+      for (const s of inPeriod) {
+        if (!s.locationId || s.locationId === locationId) continue;
+        const store = others.get(s.locationId) ?? { minutes: 0, cents: 0 };
+        others.set(s.locationId, { minutes: store.minutes + s.workedMinutes, cents: store.cents + Math.round(s.cost * 100) });
+      }
+      const otherStores = [...others]
+        .filter(([id, s]) => s.minutes > 0 && canAccess(id) && !isPaid(person.teamMemberId, id, period))
+        .map(([id, s]) => ({ locationId: id, locationName: storeName.get(id) ?? null, minutes: s.minutes, amount: dollars(s.cents) }))
+        .sort((a, b) => (a.locationName ?? '').localeCompare(b.locationName ?? ''));
+      return [{
+        teamMemberId: person.teamMemberId, name: person.name, mode: 'HOURS', minutes, amount: dollars(cents),
+        rate: latest == null ? null : new Prisma.Decimal(latest).toString(), otherStores,
+      }];
     });
     return { owed, isPaid, person };
   }

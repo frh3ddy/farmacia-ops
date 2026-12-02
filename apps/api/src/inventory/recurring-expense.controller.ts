@@ -2,7 +2,8 @@ import { BadRequestException, Body, Controller, Delete, Get, Param, Post, Put, Q
 import { AuthGuard, LocationGuard, Roles, assertLocationAccess, GuardedRequest, RoleGuardedRequest } from '../auth/guards/auth.guard';
 import { RecurringExpenseService, RecurringRuleInput, PayrollConfigInput, PayOccurrenceInput } from './recurring-expense.service';
 import { LaborService } from '../labor/labor.service';
-import { businessDay } from './business-date';
+import { businessDay, parseDateParam } from './business-date';
+import { reportDays } from './expense-period';
 import { assertGeneralAccess, readScope } from './expense.controller';
 
 const withAmount = <T extends { amount: { toString(): string } | null }>(rule: T) => ({ ...rule, amount: rule.amount?.toString() ?? null });
@@ -28,8 +29,34 @@ export class RecurringExpenseController {
       today: businessDay(new Date()),
       days: horizon,
       staff: (from, to) => this.labor.getShiftsByPerson(from, to),
+      // A payroll person's other stores: only those this caller could also pay (pay with includeOtherStores checks the same).
+      canAccess: (id) => {
+        try { assertLocationAccess(req, id); return true; } catch { return false; }
+      },
     });
     return { success: true, data, payrollUnavailable };
+  }
+
+  /**
+   * "Falta pagar": the P&L's pendingExpenses for a range (same numbers as profit-loss),
+   * with GET /expenses' store scope so a manager gets their store's.
+   */
+  @Get('pending')
+  @Roles('OWNER', 'MANAGER', 'ACCOUNTANT')
+  async pending(
+    @Req() req: RoleGuardedRequest,
+    @Query('locationId') locationId?: string,
+    @Query('scope') scope?: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+  ) {
+    const targetLocationId = readScope(req, locationId, scope);
+    const [startDay, endDay] = reportDays(parseDateParam(startDate, 'startDate', 'start'), parseDateParam(endDate, 'endDate', 'end'));
+    const data = await this.service.pending({
+      locationId: targetLocationId, startDay, endDay, today: businessDay(new Date()),
+      staff: (from, to) => this.labor.getShiftsByPerson(from, to),
+    });
+    return { success: true, data };
   }
 
   /** Books an occurrence ("<ruleId>:<dueDate>"); each store it books in needs access, general needs owner or accountant. */
