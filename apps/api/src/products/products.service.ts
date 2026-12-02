@@ -1404,7 +1404,8 @@ export class ProductsService {
         where: { id: productId },
         data: {
           // A resent unchanged name is not pinned as the manual name.
-          ...(name !== undefined && name !== product.name && { name, ...(product.medicationDefinitionId && { manualName: name }) }),
+          // squareProductName is the list's copy of the Square item name, which this edit just set.
+          ...(name !== undefined && name !== product.name && { name, squareProductName: name, ...(product.medicationDefinitionId && { manualName: name }) }),
           ...(input.useGeneratedName && { manualName: null }),
           ...(description !== undefined && { squareDescription: description }),
           ...(categoryId !== undefined && { categoryId }),
