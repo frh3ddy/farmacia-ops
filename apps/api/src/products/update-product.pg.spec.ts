@@ -395,7 +395,7 @@ describe('ProductsService.updateProduct (Postgres)', () => {
 describe('ProductsController.updateProduct', () => {
   test('the route', async () => {
     const { products } = productsWithSquare();
-    const controller = new ProductsController(products, prisma, null as any, null as any, null as any, {} as any);
+    const controller = new ProductsController(products, prisma, null as any, null as any, null as any, {} as any, {} as any);
     const product = await newProduct({}, null);
     const body = await controller.updateProduct(product.id, { name: 'Por la ruta' });
 

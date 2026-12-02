@@ -20,7 +20,7 @@ function productRoutesAs(role: string) {
     getProducts: vi.fn(async () => ({ success: true, data: [product()], count: 1 })),
     syncProducts: vi.fn(async () => ({ success: true, data: [product()], removedIds: [], cursor: '1::', hasMore: false })),
   };
-  const controller = new ProductsController(service as any, {} as any, {} as any, {} as any, {} as any, {} as any);
+  const controller = new ProductsController(service as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
   const req = { currentLocation: { locationId: 'centro', role } } as any;
   return {
     detail: async (): Promise<unknown> => (await controller.getProduct('p1', '', req)).data,
