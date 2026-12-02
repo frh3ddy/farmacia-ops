@@ -16,7 +16,10 @@ import { AuthErrorCode } from '../auth-error-code';
 export type GuardedRequest = Request & Awaited<ReturnType<AuthService['validateSession']>>;
 /** A request on a @Roles route: AuthGuard refused it unless the session has a current location. */
 export type RoleGuardedRequest = GuardedRequest & { currentLocation: NonNullable<GuardedRequest['currentLocation']> };
-type LocationAccess = Pick<GuardedRequest, 'currentLocation' | 'accessibleLocations'>;
+type LocationAccess = Pick<GuardedRequest, 'currentLocation' | 'accessibleLocations'> & {
+  /** The route's @Roles, set by AuthGuard: a store named in the request is checked against them too. */
+  requiredRoles?: EmployeeRole[];
+};
 
 // ============================================================================
 // Decorators
@@ -107,6 +110,7 @@ export class AuthGuard implements CanActivate {
     ]);
 
     if (requiredRoles && requiredRoles.length > 0) {
+      request.requiredRoles = requiredRoles;
       const currentLocation = request.currentLocation;
       
       if (!currentLocation || !requiredRoles.includes(currentLocation.role)) {
@@ -149,15 +153,26 @@ export class LocationGuard implements CanActivate {
   }
 }
 
-/** Throws 403 unless the session's employee may act on this location (OWNER: any). */
+/**
+ * Throws 403 unless the session's employee may act on this location (OWNER: any).
+ * On a @Roles route their role at that store must be one of the route's roles too:
+ * AuthGuard only checked the role at the current store, so a manager here who is
+ * a cashier there would otherwise read that store as a manager.
+ */
 export function assertLocationAccess(request: LocationAccess, locationId: string): void {
   if (request.currentLocation?.role === 'OWNER') return;
-  const hasAccess = (request.accessibleLocations || []).some(
+  const access = (request.accessibleLocations || []).find(
     (a) => a.locationId === locationId && a.isActive
   );
-  if (!hasAccess) {
+  if (!access) {
     throw new HttpException(
       { success: false, message: 'No tienes acceso a esta sucursal' },
+      HttpStatus.FORBIDDEN
+    );
+  }
+  if (request.requiredRoles?.length && !request.requiredRoles.includes(access.role)) {
+    throw new HttpException(
+      { success: false, message: 'Tu rol en esa sucursal no permite esto' },
       HttpStatus.FORBIDDEN
     );
   }
@@ -171,9 +186,16 @@ export function assertLocationAccess(request: LocationAccess, locationId: string
  */
 /** Whether the reader is a cashier at the store being read (an owner never is). */
 export function isCashierAt(request: LocationAccess, locationId?: string): boolean {
-  if (request.currentLocation?.role === 'OWNER') return false;
-  const role = request.accessibleLocations?.find((a) => a.locationId === locationId && a.isActive)?.role ?? request.currentLocation?.role;
-  return role === 'CASHIER';
+  return roleAt(request, locationId) === 'CASHIER';
+}
+
+/**
+ * The reader's role at the store being read: OWNER everywhere for an owner, else
+ * their active assignment there, else (no store named) their current role.
+ */
+export function roleAt(request: LocationAccess, locationId?: string): EmployeeRole | undefined {
+  if (request.currentLocation?.role === 'OWNER') return 'OWNER';
+  return request.accessibleLocations?.find((a) => a.locationId === locationId && a.isActive)?.role ?? request.currentLocation?.role;
 }
 
 export function scopedLocationId(request: LocationAccess, locationId?: string): string | undefined {
@@ -186,6 +208,16 @@ export function scopedLocationId(request: LocationAccess, locationId?: string): 
     );
   }
   return ownLocationId;
+}
+
+/**
+ * The store a business report may read: like scopedLocationId, except the
+ * accountant also reads the whole business when no store is named (Fredy,
+ * 2026-11-25). Read-only report endpoints only; never for writes or lists.
+ */
+export function reportLocationId(request: LocationAccess, locationId?: string): string | undefined {
+  if (!locationId && request.currentLocation?.role === 'ACCOUNTANT') return undefined;
+  return scopedLocationId(request, locationId);
 }
 
 /**

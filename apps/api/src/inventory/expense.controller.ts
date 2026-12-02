@@ -16,7 +16,7 @@ import { ExpenseService } from './expense.service';
 import { LaborService } from '../labor/labor.service';
 import { parseDateParam } from './business-date';
 import { ExpenseType } from '@prisma/client';
-import { AuthGuard, LocationGuard, Roles, scopedLocationId, Public, assertLocationAccess, GuardedRequest, RoleGuardedRequest } from '../auth/guards/auth.guard';
+import { AuthGuard, LocationGuard, Roles, scopedLocationId, reportLocationId, Public, assertLocationAccess, GuardedRequest, RoleGuardedRequest } from '../auth/guards/auth.guard';
 
 /** A 400 naming the valid types unless `type` is one of them. */
 function assertExpenseType(type: unknown): void {
@@ -112,7 +112,7 @@ export class ExpenseController {
     @Query('endDate') endDate?: string,
     @Query('includeMonthly') includeMonthly?: string
   ) {
-    const targetLocationId = readScope(req, locationId, scope);
+    const targetLocationId = scope === 'general' ? readScope(req, locationId, scope) : reportLocationId(req, locationId);
 
     const summary = await this.expenseService.getExpenseSummary({
       locationId: targetLocationId,

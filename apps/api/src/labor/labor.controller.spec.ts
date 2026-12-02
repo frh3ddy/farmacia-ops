@@ -38,6 +38,20 @@ describe('LaborController.getPayrollSummary store scope', () => {
     });
   });
 
+  test('a manager naming a store where they are a cashier', async () => {
+    const getPayrollSummary = vi.fn().mockResolvedValue({});
+    const controller = new LaborController({ getPayrollSummary } as any);
+    const here = { locationId: 'lolita', role: 'MANAGER', isActive: true };
+    const cashierThere = { locationId: 'oriente', role: 'CASHIER', isActive: true };
+    const req = { currentLocation: here, accessibleLocations: [here, cashierThere], requiredRoles: ['OWNER', 'MANAGER', 'ACCOUNTANT'] } as any;
+    assert({
+      given: 'a Lolita manager who is only a cashier at Oriente, asking for Oriente',
+      should: 'refuse it',
+      actual: await controller.getPayrollSummary(req, 'tm-1', '2026-10-19', '2026-10-25', undefined, 'oriente').catch((e) => e.getStatus()),
+      expected: 403,
+    });
+  });
+
   test('the owner', async () => {
     const { requestAs, summaryFor } = setup();
     const owner = requestAs('OWNER');
@@ -67,6 +81,70 @@ describe('LaborController.getActiveShifts store scope', () => {
       should: "show the manager their own store only, and the owner every store or the one named",
       actual: [await activeFor('MANAGER'), await activeFor('MANAGER', 'oriente'), await activeFor('OWNER'), await activeFor('OWNER', 'oriente')],
       expected: ['lolita', 403, undefined, 'oriente'],
+    });
+  });
+});
+
+describe('LaborController.listTeamMembers store scope', () => {
+  const at = (...ids: string[]) => ids.map((id) => ({ locationId: id, locationName: id.toUpperCase() }));
+  const members = [
+    { id: 'ana', fullName: 'Ana', locations: at('centro') },
+    { id: 'beto', fullName: 'Beto', locations: at('norte') },
+    { id: 'caro', fullName: 'Caro', locations: at('centro', 'norte') },
+  ];
+  const listAs = (role: string) => {
+    const controller = new LaborController({ listTeamMembers: vi.fn().mockResolvedValue(members) } as any);
+    const here = { locationId: 'centro', role, isActive: true };
+    const formerlyNorte = { locationId: 'norte', role, isActive: false };
+    return controller.listTeamMembers({ currentLocation: here, accessibleLocations: [here, formerlyNorte] } as any);
+  };
+
+  test('a manager', async () => {
+    const { data, count } = await listAs('MANAGER');
+    assert({
+      given: 'a Centro manager (no longer at Norte), a Norte-only member, and a member of both stores',
+      should: "list only Centro's staff, each showing only Centro",
+      actual: [count, data.map((m: any) => [m.id, m.locations.map((l: any) => l.locationId)])],
+      expected: [2, [['ana', ['centro']], ['caro', ['centro']]]],
+    });
+  });
+
+  test('a manager who is a cashier at another store', async () => {
+    const controller = new LaborController({ listTeamMembers: vi.fn().mockResolvedValue(members) } as any);
+    const here = { locationId: 'centro', role: 'MANAGER', isActive: true };
+    const cashierAtNorte = { locationId: 'norte', role: 'CASHIER', isActive: true };
+    const { data } = await controller.listTeamMembers({ currentLocation: here, accessibleLocations: [here, cashierAtNorte] } as any);
+    assert({
+      given: 'a Centro manager who is only a cashier at Norte',
+      should: "list only Centro's staff: a cashier doesn't see a store's team",
+      actual: data.map((m: any) => [m.id, m.locations.map((l: any) => l.locationId)]),
+      expected: [['ana', ['centro']], ['caro', ['centro']]],
+    });
+  });
+
+  test('the owner and the accountant', async () => {
+    assert({
+      given: 'the owner and an accountant',
+      should: 'list every member with all their stores, as before',
+      actual: [(await listAs('OWNER')).data, (await listAs('ACCOUNTANT')).data],
+      expected: [members, members],
+    });
+  });
+});
+
+describe('LaborController accountant scope', () => {
+  test('no store named', async () => {
+    const getPayrollSummary = vi.fn().mockResolvedValue({});
+    const controller = new LaborController({ getPayrollSummary } as any);
+    const here = { locationId: 'lolita', role: 'ACCOUNTANT', isActive: true };
+    const req = { currentLocation: here, accessibleLocations: [here] } as any;
+    await controller.getPayrollSummary(req, 'tm-1', '2026-10-19', '2026-10-25');
+    await controller.getPayrollSummary(req, 'tm-1', '2026-10-19', '2026-10-25', undefined, 'lolita');
+    assert({
+      given: 'the accountant asking for payroll-summary without a store, then naming theirs',
+      should: 'give every store (C5, Fredy 2026-11-25), then only the one named',
+      actual: getPayrollSummary.mock.calls.map((c) => c[1].locationId),
+      expected: [undefined, 'lolita'],
     });
   });
 });

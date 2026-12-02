@@ -12,7 +12,7 @@ import {
   Req,
 } from '@nestjs/common';
 import { LaborService } from './labor.service';
-import { AuthGuard, Roles, GuardedRequest, scopedLocationId, assertLocationAccess } from '../auth/guards/auth.guard';
+import { AuthGuard, Roles, GuardedRequest, scopedLocationId, reportLocationId, assertLocationAccess } from '../auth/guards/auth.guard';
 
 interface UpdateShiftTimesDto {
   startAt?: string;
@@ -33,11 +33,21 @@ export class LaborController {
 
   // --------------------------------------------------------------------------
   // List Square team members - OWNER, MANAGER, ACCOUNTANT
+  // A manager sees only the staff of the stores they manage (a cashier role
+  // elsewhere doesn't count), each with only those stores.
   // --------------------------------------------------------------------------
   @Get('team-members')
   @Roles('OWNER', 'MANAGER', 'ACCOUNTANT')
-  async listTeamMembers() {
-    const members = await this.laborService.listTeamMembers();
+  async listTeamMembers(@Req() req: GuardedRequest) {
+    let members = await this.laborService.listTeamMembers();
+    if (req.currentLocation?.role === 'MANAGER') {
+      const mine = new Set(
+        (req.accessibleLocations ?? []).filter((a) => a.isActive && a.role !== 'CASHIER').map((a) => a.locationId),
+      );
+      members = members
+        .map((m) => ({ ...m, locations: m.locations.filter((l) => mine.has(l.locationId)) }))
+        .filter((m) => m.locations.length);
+    }
     return { success: true, count: members.length, data: members };
   }
 
@@ -58,9 +68,9 @@ export class LaborController {
   // - ?teamMemberId=xxx (required)
   // - ?startDate=YYYY-MM-DD&endDate=YYYY-MM-DD (custom range) OR
   // - ?weekOffset=0 (0 = current week, 1 = last week, ...) — default 0
-  // - ?locationId=xxx: one store's shifts. Only the owner may omit it (all
-  //   stores). Anyone else who omits it gets their current store, and may name
-  //   another only where they have active access (403 otherwise).
+  // - ?locationId=xxx: one store's shifts. The owner and the accountant may omit
+  //   it (all stores). A manager who omits it gets their current store, and may
+  //   name another only where they have active access (403 otherwise).
   // --------------------------------------------------------------------------
   @Get('payroll-summary')
   @Roles('OWNER', 'MANAGER', 'ACCOUNTANT')
@@ -72,7 +82,7 @@ export class LaborController {
     @Query('weekOffset') weekOffset?: string,
     @Query('locationId') requestedLocationId?: string,
   ) {
-    const locationId = scopedLocationId(req, requestedLocationId);
+    const locationId = reportLocationId(req, requestedLocationId);
     if (locationId) assertLocationAccess(req, locationId);
 
     if (!teamMemberId) {

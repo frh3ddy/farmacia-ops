@@ -11,6 +11,7 @@ const requestAs = (role: string) => ({
 function setup() {
   const reports = {
     getCOGSReport: vi.fn().mockResolvedValue({ summary: {} }),
+    getProfitMarginReport: vi.fn().mockResolvedValue({}),
     getInventoryValuationReport: vi.fn().mockResolvedValue({ summary: {}, agingSummary: {} }),
     getAdjustmentImpactReport: vi.fn().mockResolvedValue({ summary: {} }),
     getReceivingSummaryReport: vi.fn().mockResolvedValue({ summary: {} }),
@@ -107,6 +108,35 @@ describe('InventoryReportsController.getDashboardSummary for a cashier', () => {
         adjustments: ['totalAdjustments'],
         receivings: ['totalReceivings', 'totalQuantity'],
       },
+    });
+  });
+
+  test('a manager here who is a cashier at the store asked for', async () => {
+    const here = { locationId: 'centro', role: 'MANAGER', isActive: true };
+    const req = { ...requestAs('MANAGER'), currentLocation: here, accessibleLocations: [here, { locationId: 'norte', role: 'CASHIER', isActive: true }] };
+    const { data } = await withFigures().getDashboardSummary(req, 'norte');
+    assert({
+      given: "a Centro manager who is a cashier at Norte opening Norte's dashboard",
+      should: 'see it as a cashier: no cost fields',
+      actual: fieldsOf(data),
+      expected: {
+        sales: ['totalRevenue', 'totalUnitsSold', 'totalSales'],
+        inventory: ['totalUnits', 'totalProducts'],
+        adjustments: ['totalAdjustments'],
+        receivings: ['totalReceivings', 'totalQuantity'],
+      },
+    });
+  });
+
+  test('an accountant here who is a cashier at the store asked for', async () => {
+    const here = { locationId: 'centro', role: 'ACCOUNTANT', isActive: true };
+    const req = { ...requestAs('ACCOUNTANT'), currentLocation: here, accessibleLocations: [here, { locationId: 'norte', role: 'CASHIER', isActive: true }] };
+    const { data } = await withFigures().getDashboardSummary(req, 'norte');
+    assert({
+      given: "a Centro accountant who is a cashier at Norte opening Norte's dashboard",
+      should: 'leave out net profit and expenses',
+      actual: profitLossKeys(data),
+      expected: [],
     });
   });
 
@@ -225,6 +255,59 @@ describe('InventoryReportsController.getProfitAndLossReport', () => {
       should: 'still ask for its unrecorded bills and add them beside net profit',
       actual: [startDay, endDay, (data as any).pendingExpenses],
       expected: ['2026-10-01', '2026-10-31', pending],
+    });
+  });
+});
+
+describe('InventoryReportsController accountant scope', () => {
+  /** The store each report was asked for, as the accountant at Centro (assigned to Norte too) names `locationId`. */
+  async function storesAsked(locationId?: string) {
+    const { reports } = setup();
+    const recurring = { pending: vi.fn().mockResolvedValue({}) };
+    const controller = new InventoryReportsController(reports as any, recurring as any, { getShiftsByPerson: vi.fn() } as any);
+    const here = { locationId: 'centro', role: 'ACCOUNTANT', isActive: true };
+    const req = { ...requestAs('ACCOUNTANT'), currentLocation: here, accessibleLocations: [here, { ...here, locationId: 'norte' }] };
+    await controller.getCOGSReport(req, locationId);
+    await controller.getInventoryValuationReport(req, locationId);
+    await controller.getProfitMarginReport(req, locationId);
+    await controller.getProfitAndLossReport(req, locationId);
+    await controller.getDashboardSummary(req, locationId);
+    return [
+      reports.getCOGSReport.mock.calls[0][0].locationId,
+      reports.getInventoryValuationReport.mock.calls[0][0].locationId,
+      reports.getProfitMarginReport.mock.calls[0][0].locationId,
+      reports.getProfitAndLossReport.mock.calls[0][0].locationId,
+      recurring.pending.mock.calls[0][0].locationId,
+      reports.getCOGSReport.mock.calls[1][0].locationId, // the dashboard's
+    ];
+  }
+
+  test('no store named', async () => {
+    assert({
+      given: "the accountant asking for cogs, valuation, profit-margin, profit-loss and the dashboard without a store",
+      should: 'read the whole business, like the owner (Fredy, 2026-11-25)',
+      actual: await storesAsked(),
+      expected: Array(6).fill(undefined),
+    });
+  });
+
+  test('one store named', async () => {
+    assert({
+      given: 'the accountant naming Norte',
+      should: "read only Norte's",
+      actual: await storesAsked('norte'),
+      expected: Array(6).fill('norte'),
+    });
+  });
+
+  test('a manager', async () => {
+    const { reports, controller } = setup();
+    await controller.getCOGSReport(requestAs('MANAGER'));
+    assert({
+      given: 'a manager asking without a store',
+      should: 'still get their own store',
+      actual: reports.getCOGSReport.mock.calls[0][0].locationId,
+      expected: 'centro',
     });
   });
 });

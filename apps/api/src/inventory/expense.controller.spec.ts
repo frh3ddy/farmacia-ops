@@ -267,3 +267,18 @@ describe('ExpenseController payroll by store', () => {
     });
   });
 });
+
+describe('ExpenseController accountant scope', () => {
+  test('summary without a store', async () => {
+    const { service, controller } = generalSetup();
+    await controller.getExpenseSummary(requestAs('ACCOUNTANT'));
+    await controller.getExpenseSummary(requestAs('MANAGER'));
+    await controller.listExpenses(requestAs('ACCOUNTANT'));
+    assert({
+      given: 'the accountant and a manager asking for the expense summary without a store, and the accountant listing expenses',
+      should: 'give the accountant the whole business summary (a report), the manager their store, and keep the list to the store',
+      actual: [service.getExpenseSummary.mock.calls.map((c: any) => c[0].locationId), service.listExpenses.mock.calls[0][0].locationId],
+      expected: [[undefined, 'centro'], 'centro'],
+    });
+  });
+});
