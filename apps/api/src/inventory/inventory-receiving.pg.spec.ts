@@ -337,3 +337,20 @@ describe('InventoryReceivingService movement lists (Postgres)', () => {
     assert({ given: 'a cursor the server never made', should: 'refuse with 400', actual: error.status, expected: 400 });
   });
 });
+
+describe('InventoryReceivingService.getReceivingSummary labels (#17)', () => {
+  test('a receiving with no supplier', async () => {
+    const { id: locationId } = await prisma.location.create({ data: { squareId: `SQ-${Math.random()}`, name: 'Centro' } });
+    const { id: productId } = await prisma.product.create({ data: { name: `P-${Math.random()}` } });
+    const batch = await prisma.inventory.create({ data: { locationId, productId, quantity: 2, unitCost: 5, receivedAt: new Date() } });
+    await prisma.inventoryReceiving.create({ data: { locationId, productId, quantity: 2, unitCost: 5, totalCost: 10, inventoryBatchId: batch.id } });
+
+    const summary = await service.getReceivingSummary(locationId);
+    assert({
+      given: 'stock received with no supplier',
+      should: 'name the supplier in Spanish',
+      actual: summary.bySupplier.map((s) => s.supplierName),
+      expected: ['Sin proveedor'],
+    });
+  });
+});
