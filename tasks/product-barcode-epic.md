@@ -46,7 +46,7 @@ A one-off script reads every mapped variation's `upc` from Square and fills `gti
 
 ## Edit SKU and Barcode
 
-`PATCH /products/:id` with `{ sku?, gtin? }`, owner only.
+`PATCH /products/:id` with `{ name?, description?, categoryId?, sku?, gtin? }`, owner only. Built on `feature/product-edit` (Editar producto, handoff item 21); barcode tables, merge and archive are still to be confirmed with Fredy.
 
 **Requirements**:
 - Given a manager or cashier, should refuse with 403 (a SKU belongs to the product at every store)
@@ -55,6 +55,11 @@ A one-off script reads every mapped variation's `upc` from Square and fills `gti
 - Given a barcode of 0 plus 13 digits, should save the 13 digits, as create does
 - Given a change, should write the new `sku`/`upc` to every Square variation mapped to the product first, keeping the rest of each variation
 - Given Square refuses or can't be reached, should change nothing and say so in Spanish
+- Given a name, description or category, should save it; a blank name, an unknown category or no field at all is a 400 in Spanish
+- Given a medication, should keep the new name as its `manualName`
+- Given only some fields changed, should send only those to Square, on the whole item
+- Given a SKU another edit takes while Square saves, should answer 409 `SKU_TAKEN`, not a server error
+- Given `null` in any field, should answer 400 in Spanish and change nothing (`''` is how to clear a field)
 - Given a Yastás product or one not in Square, should save it in the app only
 
 ---

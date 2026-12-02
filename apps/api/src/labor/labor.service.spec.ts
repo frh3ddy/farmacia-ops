@@ -30,6 +30,9 @@ function laborWith(labor: Record<string, ReturnType<typeof vi.fn>>) {
 
 const period = { startDate: '2026-10-19', endDate: '2026-10-25' };
 
+/** A caller allowed at every store. */
+const allow = () => undefined;
+
 describe('LaborService.getPayrollSummary', () => {
   test('timecards over two pages', async () => {
     const searchTimecards = vi.fn()
@@ -168,7 +171,7 @@ describe('LaborService.updateShiftTimes', () => {
     const current = timecard('tc-1', '2026-10-20T09:00:00-06:00', '2026-10-20T17:30:00-06:00');
     const retrieveTimecard = vi.fn().mockResolvedValue({ timecard: current });
     const updateTimecard = vi.fn(async ({ timecard: t }: any) => ({ timecard: { ...t, version: 4 } }));
-    const updated = await laborWith({ retrieveTimecard, updateTimecard }).updateShiftTimes('tc-1', { endAt: '2026-10-20T15:00:00-06:00' });
+    const updated = await laborWith({ retrieveTimecard, updateTimecard }).updateShiftTimes('tc-1', { endAt: '2026-10-20T15:00:00-06:00' }, allow);
 
     assert({
       given: 'a corrected end time for a timecard',
@@ -181,24 +184,79 @@ describe('LaborService.updateShiftTimes', () => {
   test('an id Square does not know', async () => {
     const retrieveTimecard = vi.fn().mockRejectedValue(notFound());
     const status = await laborWith({ retrieveTimecard, updateTimecard: vi.fn() })
-      .updateShiftTimes('nope', { endAt: '2026-10-20T15:00:00-06:00' })
+      .updateShiftTimes('nope', { endAt: '2026-10-20T15:00:00-06:00' }, allow)
       .then(() => 200, (e: any) => e.getStatus());
 
     assert({ given: 'an unknown timecard id', should: 'answer 404, not 502', actual: status, expected: 404 });
   });
 });
 
+describe('LaborService.updateShiftTimes checks', () => {
+  const editOf = async (current: object, updates: { startAt?: string; endAt?: string | null }, updateTimecard = vi.fn(async ({ timecard: t }: any) => ({ timecard: t }))) => {
+    const retrieveTimecard = vi.fn().mockResolvedValue({ timecard: current });
+    const outcome = await laborWith({ retrieveTimecard, updateTimecard })
+      .updateShiftTimes('tc-1', updates, allow)
+      .then(() => 'done', (e: any) => [e.getStatus(), e.getResponse().message]);
+    return [outcome, updateTimecard.mock.calls.length];
+  };
+  const closed = timecard('tc-1', '2026-10-20T09:00:00-06:00', '2026-10-20T17:30:00-06:00');
+  const open = timecard('tc-1', '2026-10-20T09:00:00-06:00', null);
+  const tomorrow = new Date(Date.now() + 86_400_000).toISOString();
+
+  test('times that cannot be right', async () => {
+    assert({
+      given: 'an end before the start, an end equal to the start, a start moved past the end, a future end, and a bad time',
+      should: 'refuse each with a Spanish 400 and send nothing to Square',
+      actual: [
+        await editOf(closed, { endAt: '2026-10-20T08:00:00-06:00' }),
+        await editOf(closed, { endAt: '2026-10-20T09:00:00-06:00' }),
+        await editOf(closed, { startAt: '2026-10-20T18:00:00-06:00' }),
+        await editOf(open, { endAt: tomorrow }),
+        await editOf(open, { startAt: 'ayer' }),
+      ],
+      expected: [
+        [[400, 'La salida debe ser después de la entrada'], 0],
+        [[400, 'La salida debe ser después de la entrada'], 0],
+        [[400, 'La salida debe ser después de la entrada'], 0],
+        [[400, 'No puedes registrar horas futuras'], 0],
+        [[400, 'Hora no válida: usa fecha y hora con zona, p. ej. 2026-10-20T09:00:00-06:00'], 0],
+      ],
+    });
+  });
+
+  test('taking the end off', async () => {
+    assert({
+      given: 'endAt null on a closed shift, and on an open one',
+      should: 'refuse the closed one (it would reopen it) and save the open one',
+      actual: [await editOf(closed, { endAt: null }), await editOf(open, { endAt: null })],
+      expected: [[[400, 'Un turno cerrado necesita hora de salida'], 0], ['done', 1]],
+    });
+  });
+
+  test('Square refuses the edit', async () => {
+    const updateTimecard = vi.fn().mockRejectedValue(new SquareError({ message: 'Bad request', statusCode: 400 }));
+
+    assert({
+      given: 'a valid edit that Square refuses',
+      should: 'answer 502 in Spanish',
+      actual: await editOf(closed, { endAt: '2026-10-20T15:00:00-06:00' }, updateTimecard),
+      expected: [[502, 'Square no aceptó el cambio del turno; no se cambió nada'], 1],
+    });
+  });
+});
+
 describe('LaborService.deleteShift', () => {
   test('a timecard', async () => {
     const deleteTimecard = vi.fn().mockResolvedValue({});
-    await laborWith({ deleteTimecard }).deleteShift('tc-1');
+    const retrieveTimecard = vi.fn().mockResolvedValue({ timecard: timecard('tc-1', '2026-10-20T09:00:00-06:00', '2026-10-20T17:30:00-06:00') });
+    await laborWith({ retrieveTimecard, deleteTimecard }).deleteShift('tc-1', allow);
 
     assert({ given: 'a timecard id', should: 'delete that timecard', actual: deleteTimecard.mock.calls, expected: [[{ id: 'tc-1' }]] });
   });
 
   test('an id Square does not know', async () => {
-    const deleteTimecard = vi.fn().mockRejectedValue(notFound());
-    const status = await laborWith({ deleteTimecard }).deleteShift('nope').then(() => 200, (e: any) => e.getStatus());
+    const deleteTimecard = vi.fn();
+    const status = await laborWith({ retrieveTimecard: vi.fn().mockRejectedValue(notFound()), deleteTimecard }).deleteShift('nope', allow).then(() => 200, (e: any) => e.getStatus());
 
     assert({ given: 'an unknown timecard id', should: 'answer 404, not 502', actual: status, expected: 404 });
   });

@@ -169,6 +169,26 @@ describe('StockCountService.recordCount', () => {
     });
   });
 
+  test('a request id reused for a different count', async () => {
+    const locationId = await store();
+    const productId = await product(locationId, 8);
+    const { id } = await counts.start(locationId, 'owner');
+    const request = { locationId, productId, countedQuantity: 5, countedBy: 'e1', clientRequestId: `req-reused-${id}` };
+    await counts.recordCount(id, request);
+
+    const refused = await counts.recordCount(id, { ...request, countedQuantity: 6 }).then(
+      () => 'done',
+      (e: { getStatus?: () => number; message: string; response?: { code?: string } }) => [e.getStatus?.(), e.response?.code, e.message],
+    );
+
+    assert({
+      given: 'the request id resent with another quantity',
+      should: 'answer 409 with the code CLIENT_REQUEST_ID_REUSED and the same message',
+      actual: refused,
+      expected: [409, 'CLIENT_REQUEST_ID_REUSED', 'Este clientRequestId ya se usó para otro conteo'],
+    });
+  });
+
   test('a count after the session ended', async () => {
     const locationId = await store();
     const productId = await product(locationId, 3);
