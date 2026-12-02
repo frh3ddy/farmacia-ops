@@ -630,7 +630,7 @@ export class InventoryAdjustmentService {
       // A counted correction's change is derived, so it has none to compare.
       && (input.quantity === undefined || existing.quantity === input.quantity);
     if (!sameRequest) {
-      throw new ConflictException('This clientRequestId was already used for a different adjustment');
+      throw new ConflictException({ success: false, code: 'CLIENT_REQUEST_ID_REUSED', message: 'This clientRequestId was already used for a different adjustment' });
     }
 
     const currentTotal = await db.inventory.aggregate({

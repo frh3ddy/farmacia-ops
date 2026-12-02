@@ -355,7 +355,7 @@ export class InventoryReceivingService {
       && existing.quantity === input.quantity
       && existing.unitCost.equals(input.unitCost);
     if (!sameRequest) {
-      throw new ConflictException('This clientRequestId was already used for a different receiving');
+      throw new ConflictException({ success: false, code: 'CLIENT_REQUEST_ID_REUSED', message: 'This clientRequestId was already used for a different receiving' });
     }
 
     const inventoryTotal = await this.prisma.inventory.aggregate({
