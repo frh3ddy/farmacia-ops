@@ -131,13 +131,15 @@ export class LaborController {
   @Put('shifts/:id')
   @Roles('OWNER', 'MANAGER')
   async updateShiftTimes(
+    @Req() req: GuardedRequest,
     @Param('id') id: string,
     @Body() body: UpdateShiftTimesDto,
   ) {
-    const updated = await this.laborService.updateShiftTimes(id, {
-      startAt: body.startAt,
-      endAt: body.endAt,
-    });
+    const updated = await this.laborService.updateShiftTimes(
+      id,
+      { startAt: body.startAt, endAt: body.endAt },
+      (locationId) => assertLocationAccess(req, locationId),
+    );
 
     return {
       success: true,
@@ -151,8 +153,8 @@ export class LaborController {
   // --------------------------------------------------------------------------
   @Delete('shifts/:id')
   @Roles('OWNER', 'MANAGER')
-  async deleteShift(@Param('id') id: string) {
-    await this.laborService.deleteShift(id);
+  async deleteShift(@Req() req: GuardedRequest, @Param('id') id: string) {
+    await this.laborService.deleteShift(id, (locationId) => assertLocationAccess(req, locationId));
     return { success: true, message: 'Shift deleted' };
   }
 }

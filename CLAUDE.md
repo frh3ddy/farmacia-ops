@@ -31,6 +31,13 @@ with `npx aidd --index` (no pre-commit hook is installed).
 - **NestJS patterns** → the `nestjs-best-practices` skill. **React/TS** → `react-dev` / `typescript-react-reviewer`. **Back-office UI** → `interface-design`.
 - After changing code, run `graphify update .` (AST-only, no API cost).
 
+## Agent roles
+
+Roles live in `.claude/agents/`. Pick by complexity: `explorer` (Haiku, read-only lookups),
+`implementer-light` (Sonnet, small mechanical changes), `implementer` (Opus, money / stock /
+locks / Square / auth / multi-file). Every implementer run is checked by `reviewer` (Opus)
+before the work is reported done.
+
 ## Workflow
 
 - Branch: `feature/{desc}` or `fix/{desc}` — never develop on `main`.
@@ -59,6 +66,8 @@ Runs the api, web, and worker workspace test suites. Must pass before push.
   Because: backfilled/migrated batches have a `createdAt` that lags the real receiving date, so `createdAt` silently mis-costs COGS on any location that went through cutover.
 - Don't add a hand-maintained architecture doc. Instead update the graphify graph (`graphify update .`).
   Because: prose docs drift; the graph is regenerated from the AST.
+- Don't send an agent to do a repeatable mechanical check. Instead script it once and run the script (e.g. `npm run prove -- <spec> <source>...` to show a test fails without its change).
+  Because: a script costs nothing per run and gives the same answer every time.
 - Don't commit files over 256 KB into a path Claude reads (e.g. `data/*.json`). Instead keep large datasets out of the read path or split them.
   Because: Claude Code cannot open files that large.
   Exception: `package-lock.json` is committed despite its size — builds need it, nobody needs to read it.

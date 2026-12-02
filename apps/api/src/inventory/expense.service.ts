@@ -145,7 +145,7 @@ export class ExpenseService {
       && existing.type === input.type
       && existing.amount.equals(input.amount);
     if (!sameRequest) {
-      throw new ConflictException('This clientRequestId was already used for a different expense');
+      throw new ConflictException({ success: false, code: 'CLIENT_REQUEST_ID_REUSED', message: 'This clientRequestId was already used for a different expense' });
     }
     return existing;
   }
@@ -162,22 +162,28 @@ export class ExpenseService {
     reference?: string;
     createdBy?: string;
     clientRequestId?: string;
+    /** Book only this store's minutes; `amount` is then that store's part. */
+    locationId?: string;
     /** Minutes per store in the period (the labor payroll summary); asked only once the request is valid. */
     hours: () => Promise<{ locationId: string; workedMinutes: number }[]>;
+    /** Throws unless the payer may book at this store. */
+    assertAccess: (locationId: string) => void;
+    /** The person's name, for refusals. */
+    personName: () => Promise<string>;
   }) {
     // A replay's expenses carry "<clientRequestId>:<locationId>" (the column is
     // unique). Found by the prefix, before asking Square: the hours may have
     // changed since (or Square may be down), and the payment was already booked.
-    const replayed = async () => {
+    const replayed = async (db: Pick<Prisma.TransactionClient, 'expense'> = this.prisma) => {
       if (!input.clientRequestId) return [];
-      const existing = await this.prisma.expense.findMany({
+      const existing = await db.expense.findMany({
         where: { clientRequestId: { startsWith: `${input.clientRequestId}:` } },
         orderBy: { createdAt: 'asc' },
       });
       // A replay repeats its request: same person, same total.
       const total = existing.reduce((sum, e) => sum.add(e.amount), new Prisma.Decimal(0));
       if (existing.length && (existing.some((e) => e.teamMemberId !== input.teamMemberId) || !total.equals(input.amount))) {
-        throw new ConflictException('This clientRequestId was already used for a different expense');
+        throw new ConflictException({ success: false, code: 'CLIENT_REQUEST_ID_REUSED', message: 'This clientRequestId was already used for a different expense' });
       }
       return existing;
     };
@@ -187,31 +193,82 @@ export class ExpenseService {
     assertAmount(input.amount);
     const period = periodData(input.periodStart ?? null, input.periodEnd ?? null);
     if (!period.periodStart) throw new BadRequestException('El periodo necesita inicio y fin');
-    const worked = (await input.hours()).filter((s) => s.workedMinutes > 0);
-    if (!worked.length) throw new BadRequestException('Sin horas registradas en el periodo');
+    const storeName = async (id: string) => (await this.prisma.location.findUnique({ where: { id }, select: { name: true } }))?.name;
+    if (input.locationId) {
+      // Access first: a payer without access gets the same 403 for an unknown id
+      // as for a real store they can't reach, so ids can't be probed.
+      input.assertAccess(input.locationId);
+      if (!(await storeName(input.locationId))) throw new NotFoundException('Sucursal no encontrada');
+    }
+
+    // A fixed salary is booked whole at the home store, without asking Square,
+    // whatever locationId was sent (iOS managers send their session store, as
+    // they can't read payroll-config).
+    const config = await this.prisma.payrollConfig.findUnique({ where: { teamMemberId: input.teamMemberId } });
+    let worked: { locationId: string; workedMinutes: number }[];
+    if (config?.mode === 'FIXED' && config.homeLocationId) {
+      const home = config.homeLocationId;
+      // Access first: nothing about the home store is looked up or revealed before it.
+      input.assertAccess(home);
+      // One store with a token minute, so the minute split gives it the whole amount.
+      worked = [{ locationId: home, workedMinutes: 1 }];
+    } else if (input.locationId) {
+      worked = (await input.hours()).filter((s) => s.locationId === input.locationId && s.workedMinutes > 0);
+      if (!worked.length) throw new BadRequestException(`Sin horas registradas en ${await storeName(input.locationId)} en el periodo`);
+    } else {
+      worked = (await input.hours()).filter((s) => s.workedMinutes > 0);
+      if (!worked.length) throw new BadRequestException('Sin horas registradas en el periodo');
+      for (const s of worked) input.assertAccess(s.locationId);
+    }
     const keys = input.clientRequestId ? worked.map((s) => `${input.clientRequestId}:${s.locationId}`) : [];
 
     const cents = split(BigInt(new Prisma.Decimal(input.amount).mul(100).toFixed(0)), worked.map((s) => BigInt(s.workedMinutes)));
-    return this.prisma.$transaction(worked.map((s, i) => this.prisma.expense.create({
-      data: {
-        locationId: s.locationId,
-        type: 'PAYROLL',
-        amount: new Prisma.Decimal(cents[i].toString()).div(100),
-        date: input.date,
-        ...period,
-        teamMemberId: input.teamMemberId,
-        reference: input.reference,
-        createdBy: input.createdBy,
-        clientRequestId: keys[i],
-      },
-    }))).catch(async (error) => {
-      // Two copies of the same replay raced past the lookup above.
+    // The same lock as /upcoming/:id/pay, so the two paths never book one person twice.
+    const result = await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('payroll-pay'))`;
+      // A copy of this request may have committed while we waited for the lock:
+      // its rows would read as already paid below.
+      const committed = await replayed(tx);
+      if (committed.length) return { created: committed };
+      const paid = await tx.expense.findFirst({
+        where: {
+          type: 'PAYROLL', teamMemberId: input.teamMemberId, locationId: { in: worked.map((s) => s.locationId) },
+          periodStart: { lte: period.periodEnd! }, periodEnd: { gte: period.periodStart! },
+        },
+        select: { locationId: true, location: { select: { name: true } } },
+      });
+      // The name comes from Square: ask it after the lock is let go (below).
+      if (paid) return { paidAt: paid.location?.name };
+      const created = [];
+      for (const [i, s] of worked.entries()) {
+        created.push(await tx.expense.create({
+          data: {
+            locationId: s.locationId,
+            type: 'PAYROLL',
+            amount: new Prisma.Decimal(cents[i].toString()).div(100),
+            date: input.date,
+            ...period,
+            teamMemberId: input.teamMemberId,
+            reference: input.reference,
+            createdBy: input.createdBy,
+            clientRequestId: keys[i],
+          },
+        }));
+      }
+      return { created };
+    }).catch(async (error) => {
+      // Copies of this request are caught by the lookup inside the lock; this is a
+      // key reused by a write outside the lock (createExpense) racing this insert.
       if (keys.length && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         const existing = await replayed();
-        if (existing.length) return existing;
+        if (existing.length) return { created: existing };
       }
       throw error;
     });
+    if ('paidAt' in result) {
+      throw new ConflictException(`Ya se le pagó a ${await input.personName()} en ${result.paidAt} por un periodo que se cruza`);
+    }
+    return result.created;
   }
 
   // --------------------------------------------------------------------------
