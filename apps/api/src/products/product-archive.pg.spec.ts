@@ -71,7 +71,7 @@ describe('ProductArchiveService (Postgres)', () => {
         (await listedIds()).includes(product.id),
         square.mock.calls,
       ],
-      expected: [true, true, false, true, false, true, [[['VAR-ARCH-1'], true], [['VAR-ARCH-1'], false]]],
+      expected: [true, true, false, true, false, true, [[['VAR-ARCH-1'], true, null], [['VAR-ARCH-1'], false, null]]],
     });
   });
 
@@ -104,6 +104,36 @@ describe('ProductArchiveService (Postgres)', () => {
         false,
         0,
       ],
+    });
+  });
+
+  test('stock at one store only', async () => {
+    const { archive, square } = archiveWithSquare();
+    const product = await newProduct();
+    const { id: norte } = await prisma.location.create({ data: { squareId: `SQ-NORTE-${unique()}`, name: 'Norte' } });
+    await prisma.inventory.create({ data: { productId: product.id, locationId: centro, quantity: 0, receivedAt: new Date(), unitCost: 5 } });
+    await prisma.inventory.create({ data: { productId: product.id, locationId: norte, quantity: 1, receivedAt: new Date(), unitCost: 5 } });
+
+    assert({
+      given: 'an empty lot at one store and one unit left at another',
+      should: 'refuse the archive',
+      actual: [await outcome(archive.archive(product.id)), square.mock.calls.length],
+      expected: [[409, 'Tiene existencias; ajústalas antes de archivar'], 0],
+    });
+  });
+
+  test('a product sold at one store', async () => {
+    const { archive, square } = archiveWithSquare();
+    const product = await newProduct({ soldOnlyAtLocationId: centro }, `VAR-ONE-${unique()}`);
+
+    await archive.archive(product.id);
+    await archive.unarchive(product.id);
+
+    assert({
+      given: 'a product sold only at Centro, archived and brought back',
+      should: "tell Square to bring it back only at Centro's Square location",
+      actual: square.mock.calls.map((c) => [c[1], c[2]]),
+      expected: [[true, 'SQ-CENTRO'], [false, 'SQ-CENTRO']],
     });
   });
 

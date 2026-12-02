@@ -79,6 +79,20 @@ describe('ProductArchiveService.setArchivedInSquare', () => {
     });
   });
 
+  test('unarchiving a product sold at one store', async () => {
+    const hidden = item('ITEM-D', ['MINE', 'SIBLING']);
+    hidden.itemData.variations[0] = { ...hidden.itemData.variations[0], presentAtAllLocations: false };
+    const { service, sent } = archiveOver([hidden]);
+    await service.setArchivedInSquare(['MINE'], false, 'SQ-ORIENTE');
+
+    assert({
+      given: "a one-store product's variation hidden on a shared item, brought back",
+      should: 'show it only at its store, and leave the sibling as it was',
+      actual: sent()[0].itemData.variations.map((v: any) => [v.id, v.presentAtAllLocations, v.presentAtLocationIds ?? null]),
+      expected: [['MINE', false, ['SQ-ORIENTE']], ['SIBLING', true, null]],
+    });
+  });
+
   test('a variation Square no longer has', async () => {
     const { service, sent } = archiveOver([item('ITEM-A', ['V1'])]);
     await service.setArchivedInSquare(['V1', 'GONE'], true);
