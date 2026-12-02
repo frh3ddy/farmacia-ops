@@ -20,6 +20,7 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
 import type { MulterOptions } from '@nestjs/platform-express/multer/interfaces/multer-options.interface';
 import { ProductArchiveService } from './product-archive';
+import { ProductMergeService } from './product-merge';
 import { ProductBarcodeService, type BarcodeInput } from './product-barcodes';
 import { ProductsService, CreateProductInput, UpdatePriceInput, withoutCosts, PRODUCT_LIST_FILTERS, ProductListFilter } from './products.service';
 import { InventoryAgingService } from '../inventory-aging/inventory-aging.service';
@@ -73,6 +74,7 @@ export class ProductsController {
     private readonly inventoryAgingService: InventoryAgingService,
     private readonly productArchiveService: ProductArchiveService,
     private readonly productBarcodeService: ProductBarcodeService,
+    private readonly productMergeService: ProductMergeService,
   ) {}
 
   /**
@@ -501,6 +503,30 @@ export class ProductsController {
   @Roles('OWNER')
   async setBarcodes(@Param('id') id: string, @Body() body: BarcodeInput) {
     return { success: true, data: await this.productBarcodeService.setBarcodes(id, body) };
+  }
+
+  /**
+   * What merging this product into `into` would move, changing nothing.
+   * GET /products/:id/merge-preview?into=<keptId>
+   * Roles: OWNER
+   */
+  @Get(':id/merge-preview')
+  @Roles('OWNER')
+  async mergePreview(@Param('id') id: string, @Query('into') into: string) {
+    return { success: true, data: await this.productMergeService.preview(id, into ?? '') };
+  }
+
+  /**
+   * Merge this product into `intoProductId` (#21): its stock and history move over,
+   * it is archived. No undo. Square first: when it refuses, nothing changes (502).
+   * POST /products/:id/merge  { intoProductId }
+   * Roles: OWNER
+   */
+  @Post(':id/merge')
+  @Roles('OWNER')
+  async mergeProduct(@Param('id') id: string, @Body() body: { intoProductId?: string }) {
+    if (typeof body?.intoProductId !== 'string' || !body.intoProductId) throw new BadRequestException('Falta intoProductId');
+    return { success: true, data: await this.productMergeService.merge(id, body.intoProductId) };
   }
 
   /**
