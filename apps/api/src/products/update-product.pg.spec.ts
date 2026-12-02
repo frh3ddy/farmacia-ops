@@ -271,6 +271,26 @@ describe('ProductsService.updateProduct (Postgres)', () => {
     });
   });
 
+  test('the name shown in lists follows a rename', async () => {
+    const { products } = productsWithSquare();
+    const synced = await newProduct({ squareProductName: 'Nombre viejo en Square' });
+    const unmapped = await newProduct({ squareProductName: 'Nombre viejo' }, null);
+    const { product: medication, derived } = await namedByHand();
+    await prisma.product.update({ where: { id: medication.id }, data: { squareProductName: 'Mi Amoxi' } });
+
+    await products.updateProduct(synced.id, { name: 'Gasa 10x10 cm c/10' });
+    await products.updateProduct(unmapped.id, { name: 'Venda 5 cm' });
+    await products.updateProduct(medication.id, { useGeneratedName: true });
+    await products.updateProduct(synced.id, { description: 'Solo la descripción' });
+
+    assert({
+      given: 'a product in Square renamed, one not in Square renamed, a medication given its generated name, then a description-only edit',
+      should: 'show the new name everywhere (the Square name copy follows), and leave it alone when the name is not edited',
+      actual: [(await reload(synced.id)).squareProductName, (await reload(unmapped.id)).squareProductName, (await reload(medication.id)).squareProductName],
+      expected: ['Gasa 10x10 cm c/10', 'Venda 5 cm', derived],
+    });
+  });
+
   /** A medication made of Amoxicilina 500 mg + Ácido Clavulánico 125 mg tablets, named by hand. */
   async function namedByHand() {
     const amox = await prisma.activeIngredient.create({ data: { name: `Amoxicilina-${unique()}` } });
