@@ -67,11 +67,11 @@ function availableFirstSql(locationId?: string): Prisma.Sql {
 /** `%`, `_` and a backslash taken literally in a LIKE pattern (backslash is Postgres's default escape). */
 const escapeLike = (text: string) => text.replace(/[\\%_]/g, (c) => `\\${c}`);
 
-/** Another store's one-store products never match; no location (every store) sees all. */
+/** Archived products never match, nor another store's one-store products; no location (every store) sees the rest. */
 function soldAtSql(locationId?: string): Prisma.Sql {
   return locationId
-    ? Prisma.sql`AND (p."soldOnlyAtLocationId" IS NULL OR p."soldOnlyAtLocationId" = ${locationId})`
-    : Prisma.empty;
+    ? Prisma.sql`AND NOT p."isDiscontinued" AND (p."soldOnlyAtLocationId" IS NULL OR p."soldOnlyAtLocationId" = ${locationId})`
+    : Prisma.sql`AND NOT p."isDiscontinued"`;
 }
 
 /**
