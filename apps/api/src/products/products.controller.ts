@@ -18,6 +18,7 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
 import type { MulterOptions } from '@nestjs/platform-express/multer/interfaces/multer-options.interface';
+import { ProductArchiveService } from './product-archive';
 import { ProductsService, CreateProductInput, UpdatePriceInput, withoutCosts, PRODUCT_LIST_FILTERS, ProductListFilter } from './products.service';
 import { InventoryAgingService } from '../inventory-aging/inventory-aging.service';
 import { CatalogSearchService } from './catalog-search.service';
@@ -68,6 +69,7 @@ export class ProductsController {
     private readonly catalogSearchService: CatalogSearchService,
     private readonly referenceDataService: ReferenceDataService,
     private readonly inventoryAgingService: InventoryAgingService,
+    private readonly productArchiveService: ProductArchiveService,
   ) {}
 
   /**
@@ -79,8 +81,14 @@ export class ProductsController {
     req: GuardedRequest,
     locationId: string | undefined,
     filter?: string,
-  ): Promise<{ filter?: ProductListFilter; onlyIds?: string[] }> {
+  ): Promise<{ filter?: ProductListFilter; onlyIds?: string[]; archived?: boolean }> {
     if (!filter) return {};
+    if (filter === 'archived') {
+      if (req.currentLocation?.role !== 'OWNER') {
+        throw new HttpException({ success: false, message: 'No tienes acceso a este filtro' }, HttpStatus.FORBIDDEN);
+      }
+      return { archived: true };
+    }
     if ((filter === 'lowMargin' || filter === 'atRisk') && isCashierAt(req, locationId)) {
       throw new HttpException({ success: false, message: 'No tienes acceso a este filtro' }, HttpStatus.FORBIDDEN);
     }
@@ -457,6 +465,29 @@ export class ProductsController {
     const targetLocationId = locationId || req.currentLocation?.locationId;
     const result = await this.productsService.getProduct(id, targetLocationId);
     return isCashierAt(req, targetLocationId) ? { ...result, data: withoutCosts(result.data) } : result;
+  }
+
+  /**
+   * Archive a product (#21): it leaves the list, search, scan and the phone's
+   * sync; its history stays. Refused while any store has stock.
+   * POST /products/:id/archive
+   * Roles: OWNER. Square first: when it refuses, nothing changes (502).
+   */
+  @Post(':id/archive')
+  @Roles('OWNER')
+  async archiveProduct(@Param('id') id: string) {
+    return { success: true, data: await this.productArchiveService.archive(id) };
+  }
+
+  /**
+   * Bring an archived product back.
+   * POST /products/:id/unarchive
+   * Roles: OWNER
+   */
+  @Post(':id/unarchive')
+  @Roles('OWNER')
+  async unarchiveProduct(@Param('id') id: string) {
+    return { success: true, data: await this.productArchiveService.unarchive(id) };
   }
 
   /**

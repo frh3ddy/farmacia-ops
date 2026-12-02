@@ -1649,13 +1649,18 @@ export class ProductsService {
       filter?: ProductListFilter;
       /** Only these products, in this order (e.g. what the aging service flagged). */
       onlyIds?: string[];
+      /** The archived products instead of the listed ones (#21); no search or chip applies. */
+      archived?: boolean;
     },
   ) {
     const page = options?.page ?? 1;
     const limit = options?.limit ?? 50;
-    const search = options?.search;
+    const archived = options?.archived ?? false;
+    const search = archived ? undefined : options?.search;
     const exact = options?.exact ?? false;
     const skip = (page - 1) * limit;
+    // An archived product leaves the list, search and scan (and so the phone's sync).
+    const listed: Prisma.ProductWhereInput = { isDiscontinued: archived };
 
     // What each listed product carries: category, mappings (for its price) and the location's batches
     const includeBlock = {
@@ -1690,7 +1695,7 @@ export class ProductsService {
         OR: [{ sku: { equals: search, mode: 'insensitive' } }, { gtin: search }],
       };
 
-      const exactCount = await this.prisma.product.count({ where: exactWhere });
+      const exactCount = await this.prisma.product.count({ where: { AND: [exactWhere, listed] } });
 
       if (exactCount > 0) {
         // Found exact SKU match(es)
@@ -1707,7 +1712,7 @@ export class ProductsService {
     }
 
     // A chip narrows the list (and a search within it) to the products it counts.
-    const narrowIds = exact ? null : await this.findNarrowingIds(locationId, options?.filter, options?.onlyIds);
+    const narrowIds = exact || archived ? null : await this.findNarrowingIds(locationId, options?.filter, options?.onlyIds);
     if (narrowIds) {
       const keep = new Set(narrowIds);
       rankedIds = rankedIds ? rankedIds.filter((id) => keep.has(id)) : narrowIds;
@@ -1717,7 +1722,7 @@ export class ProductsService {
       where = { id: { in: rankedIds.slice(skip, skip + limit) } };
     }
     // Ranked ids are already limited to the location's products, in SQL.
-    where = { AND: [where, soldAt(locationId)] };
+    where = { AND: [where, soldAt(locationId), listed] };
 
     // Fetch total count and page of products in parallel
     const [totalCount, products] = await Promise.all([
