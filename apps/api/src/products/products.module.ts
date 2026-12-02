@@ -2,6 +2,7 @@ import { Module, forwardRef } from '@nestjs/common';
 import { ProductsController } from './products.controller';
 import { ProductsService } from './products.service';
 import { ProductArchiveService } from './product-archive';
+import { ProductBarcodeService } from './product-barcodes';
 import { MedicationEquivalenceService } from './medication-equivalence.service';
 import { CatalogSearchService } from './catalog-search.service';
 import { ReferenceDataService } from './reference-data.service';
@@ -12,7 +13,7 @@ import { InventoryAgingModule } from '../inventory-aging/inventory-aging.module'
 @Module({
   imports: [forwardRef(() => AuthModule), InventoryAgingModule],
   controllers: [ProductsController],
-  providers: [ProductsService, ProductArchiveService, MedicationEquivalenceService, CatalogSearchService, ReferenceDataService, PrismaService],
+  providers: [ProductsService, ProductArchiveService, ProductBarcodeService, MedicationEquivalenceService, CatalogSearchService, ReferenceDataService, PrismaService],
   exports: [ProductsService],
 })
 export class ProductsModule {}

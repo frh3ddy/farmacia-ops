@@ -1410,6 +1410,7 @@ export class ProductsService {
           ...(categoryId !== undefined && { categoryId }),
           ...(sku !== undefined && { sku }),
           ...(gtin !== undefined && { gtin }),
+          ...(gtin !== undefined && gtin !== product.gtin && { gtinSince: new Date() }),
         },
       });
       return { product: updated, squareSynced };
@@ -1677,6 +1678,8 @@ export class ProductsService {
           }
         : true,
       looseLinks: looseLinkAt(locationId),
+      // Extra and retired codes, so the phone scans them offline too.
+      barcodes: { select: { code: true, kind: true }, orderBy: { createdAt: 'asc' as const } },
     };
 
     // Build a `where` clause for optional search
@@ -1692,7 +1695,7 @@ export class ProductsService {
       // EXACT mode: first try the SKU (case-insensitive) or the box's barcode
       // (digits, so a plain equals that can use its index)
       const exactWhere: Prisma.ProductWhereInput = {
-        OR: [{ sku: { equals: search, mode: 'insensitive' } }, { gtin: search }],
+        OR: [{ sku: { equals: search, mode: 'insensitive' } }, { gtin: search }, { barcodes: { some: { code: search } } }],
       };
 
       const exactCount = await this.prisma.product.count({ where: { AND: [exactWhere, listed] } });
@@ -2197,6 +2200,21 @@ export class ProductsService {
   }
 
   /** Set (replace) a category's symptom search keywords. */
+  /** A new category, or a subcategory under `parentId` (#21 "+ Nueva categoría"). Names compare without accents or case. */
+  async createCategory(input: { name?: unknown; parentId?: unknown }) {
+    const name = typeof input?.name === 'string' ? input.name.trim() : '';
+    if (!name) throw new BadRequestException('Escribe el nombre de la categoría');
+    const parentId = typeof input.parentId === 'string' && input.parentId ? input.parentId : null;
+    if (parentId && !(await this.prisma.category.findUnique({ where: { id: parentId } }))) {
+      throw new NotFoundException('Categoría no encontrada');
+    }
+    const plain = (text: string) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    const siblings = await this.prisma.category.findMany({ where: { parentId }, select: { name: true } });
+    if (siblings.some((c) => plain(c.name) === plain(name))) throw new ConflictException('Ya existe esa categoría');
+    // ponytail: checked, not locked; two owners adding the same name in one instant get two.
+    return this.prisma.category.create({ data: { name, parentId } });
+  }
+
   async setCategorySymptomKeywords(categoryId: string, symptomKeywords: string[]) {
     assertWordList(symptomKeywords, 'Los síntomas');
     const category = await this.prisma.category.findUnique({ where: { id: categoryId } });

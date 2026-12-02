@@ -200,6 +200,7 @@ model Product {
   name                 String
   sku                  String?             @unique
   gtin                 String? // the box barcode: Square variation `upc`; not unique, Square allows duplicates
+  gtinSince            DateTime? // when `gtin` became the main code; null = since the product was created
   categoryId           String?
   isDiscontinued       Boolean             @default(false)
   // Transaction that last changed what the product list shows of it; set by triggers (product_change_stamp migration). Unsupported so the client never returns it.
@@ -269,6 +270,7 @@ model Product {
   storeStatuses        ProductStoreStatus[]       @relation("ProductStoreStatus")
   replacingStatuses    ProductStoreStatus[]       @relation("ProductStoreStatusReplacedBy")
   stockDays            StockDay[]
+  barcodes             ProductBarcode[]
   stockStats           ProductStockStats[]
   suggestionDismissals PauseSuggestionDismissal[]
 
@@ -278,6 +280,27 @@ model Product {
   @@index([equivalenceGroupId])
   @@index([changeXid, id])
   @@index([gtin])
+}
+
+enum BarcodeKind {
+  EXTRA // also on the box (another size of the same pack, a supplier's code)
+  RETIRED // the old box: no longer arrives, still scans what's left on the shelf
+}
+
+/// A product's other barcodes (#21). The main code stays in Product.gtin (Square's upc);
+/// these are app only. A code may also be on another product, as Square allows.
+model ProductBarcode {
+  id        String      @id @default(uuid())
+  productId String
+  code      String
+  kind      BarcodeKind
+  createdAt DateTime    @default(now()) // "desde": on this product since
+  retiredAt DateTime?
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, code])
+  @@index([code])
 }
 
 enum MedicationType {

@@ -3,6 +3,7 @@ import {
   Get,
   Post,
   Patch,
+  Put,
   Body,
   Param,
   Query,
@@ -19,6 +20,7 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
 import type { MulterOptions } from '@nestjs/platform-express/multer/interfaces/multer-options.interface';
 import { ProductArchiveService } from './product-archive';
+import { ProductBarcodeService, type BarcodeInput } from './product-barcodes';
 import { ProductsService, CreateProductInput, UpdatePriceInput, withoutCosts, PRODUCT_LIST_FILTERS, ProductListFilter } from './products.service';
 import { InventoryAgingService } from '../inventory-aging/inventory-aging.service';
 import { CatalogSearchService } from './catalog-search.service';
@@ -70,6 +72,7 @@ export class ProductsController {
     private readonly referenceDataService: ReferenceDataService,
     private readonly inventoryAgingService: InventoryAgingService,
     private readonly productArchiveService: ProductArchiveService,
+    private readonly productBarcodeService: ProductBarcodeService,
   ) {}
 
   /**
@@ -225,6 +228,17 @@ export class ProductsController {
       orderBy: { name: 'asc' },
     });
     return { success: true, categories };
+  }
+
+  /**
+   * Create a category, or a subcategory with `parentId`.
+   * POST /products/categories  { name, parentId? }
+   * Roles: OWNER
+   */
+  @Post('categories')
+  @Roles('OWNER')
+  async createCategory(@Body() body: { name?: string; parentId?: string }) {
+    return { success: true, data: { category: await this.productsService.createCategory(body) } };
   }
 
   /**
@@ -465,6 +479,28 @@ export class ProductsController {
     const targetLocationId = locationId || req.currentLocation?.locationId;
     const result = await this.productsService.getProduct(id, targetLocationId);
     return isCashierAt(req, targetLocationId) ? { ...result, data: withoutCosts(result.data) } : result;
+  }
+
+  /**
+   * A product's barcodes: main (Square's upc), extra and retired, each with its date.
+   * GET /products/:id/barcodes
+   * Roles: OWNER, MANAGER
+   */
+  @Get(':id/barcodes')
+  @Roles('OWNER', 'MANAGER')
+  async getBarcodes(@Param('id') id: string) {
+    return { success: true, data: await this.productBarcodeService.getBarcodes(id) };
+  }
+
+  /**
+   * Replace a product's barcodes. A new main code goes to Square first.
+   * PUT /products/:id/barcodes  { main: string | null, extra: string[], retired: string[] }
+   * Roles: OWNER
+   */
+  @Put(':id/barcodes')
+  @Roles('OWNER')
+  async setBarcodes(@Param('id') id: string, @Body() body: BarcodeInput) {
+    return { success: true, data: await this.productBarcodeService.setBarcodes(id, body) };
   }
 
   /**
