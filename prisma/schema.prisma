@@ -83,18 +83,19 @@ enum DeviceType {
 
 // Employee - a person who can log in with PIN
 model Employee {
-  id                String    @id @default(uuid())
-  name              String
-  email             String?   @unique
-  passwordHash      String? // Only for owner/manager device activation
-  pin               String? // Hashed 4-6 digit PIN
-  pinSalt           String? // Salt for PIN hashing
-  pinFailedAttempts Int       @default(0)
-  pinLockedUntil    DateTime?
-  isActive          Boolean   @default(true)
-  lastLoginAt       DateTime?
-  createdAt         DateTime  @default(now())
-  createdBy         String? // Employee ID who created this employee
+  id                 String    @id @default(uuid())
+  name               String
+  email              String?   @unique
+  passwordHash       String? // Only for owner/manager device activation
+  pin                String? // Hashed 4-6 digit PIN
+  pinSalt            String? // Salt for PIN hashing
+  pinFailedAttempts  Int       @default(0)
+  pinLockedUntil     DateTime?
+  isActive           Boolean   @default(true)
+  lastLoginAt        DateTime?
+  createdAt          DateTime  @default(now())
+  createdBy          String? // Employee ID who created this employee
+  squareTeamMemberId String?   @unique // Their Square team member (timecards, payroll); set by the owner
 
   // Relations
   assignments           EmployeeLocationAssignment[]
@@ -1497,15 +1498,15 @@ enum PauseSuggestionKind {
 
 /// Stock alert thresholds, one row per store (seeded by the migration; a store without a row uses these defaults).
 model StockAlertSettings {
-  locationId          String  @id
-  windowDays          Int     @default(90)
-  coverDays           Int     @default(14)
-  regularMinWeeks     Int     @default(4) // a regular seller sold in ≥ this many of the window's weeks
-  slowMaxUnits        Int     @default(2)
-  slowMinDaysAtZero   Int     @default(30)
-  equivalentMinUnits  Int     @default(3)
-  noSalesMinDays      Int     @default(180) // NO_SALES_AT_ZERO: no sale in at least this many days
-  lowMarginPct        Int     @default(20) // lowMargin: margin on the selling price under this %
+  locationId          String    @id
+  windowDays          Int       @default(90)
+  coverDays           Int       @default(14)
+  regularMinWeeks     Int       @default(4) // a regular seller sold in ≥ this many of the window's weeks
+  slowMaxUnits        Int       @default(2)
+  slowMinDaysAtZero   Int       @default(30)
+  equivalentMinUnits  Int       @default(3)
+  noSalesMinDays      Int       @default(180) // NO_SALES_AT_ZERO: no sale in at least this many days
+  lowMarginPct        Int       @default(20) // lowMargin: margin on the selling price under this %
   receivingLocationId String? // the store this one's supplier orders go through; null: it buys for itself
   receivingReviewedAt DateTime? // when the owner confirmed who receives (business-wide: set on every open store at once)
   receivingReviewedBy String? // Employee id

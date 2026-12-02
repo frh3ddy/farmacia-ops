@@ -15,6 +15,7 @@ import {
 import { EmployeeService } from './employee.service';
 import { EmployeeRole } from '@prisma/client';
 import { AuthGuard, Roles, Public, GuardedRequest, RoleGuardedRequest } from './guards/auth.guard';
+import { LaborService } from '../labor/labor.service';
 
 // ============================================================================
 // DTOs
@@ -27,12 +28,14 @@ interface CreateEmployeeDto {
   pin?: string;
   locationId: string;
   role: EmployeeRole;
+  squareTeamMemberId?: string | null;
 }
 
 interface UpdateEmployeeDto {
   name?: string;
   email?: string;
   isActive?: boolean;
+  squareTeamMemberId?: string | null; // null unlinks
 }
 
 interface SetPINDto {
@@ -61,6 +64,9 @@ const ROLE_HIERARCHY: Record<EmployeeRole, number> = {
   CASHIER: 1,
 };
 
+/** A name for matching: lowercase, no accents, single spaces. */
+const nameKey = (name: string) => name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+
 // ============================================================================
 // Controller
 // ============================================================================
@@ -69,8 +75,29 @@ const ROLE_HIERARCHY: Record<EmployeeRole, number> = {
 @UseGuards(AuthGuard)
 export class EmployeeController {
   constructor(
-    private readonly employeeService: EmployeeService
+    private readonly employeeService: EmployeeService,
+    private readonly labor: LaborService,
   ) {}
+
+  /**
+   * Adds squareTeamMemberName (null when unlinked, or Square doesn't know the
+   * member or is down) and, for an unlinked employee, suggestedSquareTeamMember:
+   * the one member not linked to anyone whose name matches theirs exactly
+   * (case and accents aside), else null.
+   */
+  private async withTeamMembers<T extends { name: string; squareTeamMemberId: string | null }>(employees: T[]) {
+    const [directory, linked] = await Promise.all([this.labor.teamMemberDirectory(), this.employeeService.linkedSquareTeamMemberIds()]);
+    const members = directory ?? [];
+    const taken = new Set(linked);
+    return employees.map((e) => {
+      const matches = e.squareTeamMemberId ? [] : members.filter((m) => !taken.has(m.id) && nameKey(m.fullName) === nameKey(e.name));
+      return {
+        ...e,
+        squareTeamMemberName: members.find((m) => m.id === e.squareTeamMemberId)?.fullName ?? null,
+        suggestedSquareTeamMember: matches.length === 1 ? matches[0] : null,
+      };
+    });
+  }
 
   // --------------------------------------------------------------------------
   // Create Employee
@@ -117,6 +144,7 @@ export class EmployeeController {
       locationId: body.locationId,
       role: body.role,
       createdBy: currentEmployee.id,
+      squareTeamMemberId: body.squareTeamMemberId,
     });
 
     return {
@@ -135,10 +163,11 @@ export class EmployeeController {
     @Param('id') employeeId: string
   ) {
     const employee = await this.employeeService.getEmployee(employeeId);
+    const [named] = await this.withTeamMembers([employee]);
 
     return {
       success: true,
-      data: employee,
+      data: named,
     };
   }
 
@@ -170,7 +199,7 @@ export class EmployeeController {
     return {
       success: true,
       count: employees.length,
-      data: employees,
+      data: await this.withTeamMembers(employees),
     };
   }
 
@@ -248,31 +277,7 @@ export class EmployeeController {
     }
 
     // Employees can set their own PIN, or OWNER/MANAGER can set for others
-    if (employeeId !== currentEmployee.id) {
-      // Check if current user has permission to manage target employee
-      const targetEmployee = await this.employeeService.getEmployee(employeeId);
-      const targetAssignment = targetEmployee.assignments.find(
-        a => a.locationId === currentLocation.locationId && a.isActive
-      );
-
-      if (!targetAssignment) {
-        throw new HttpException(
-          { success: false, message: 'Employee not found at this location' },
-          HttpStatus.NOT_FOUND
-        );
-      }
-
-      // Can't set PIN for equal or higher role (unless OWNER)
-      if (
-        currentLocation.role !== 'OWNER' &&
-        ROLE_HIERARCHY[targetAssignment.role as EmployeeRole] >= ROLE_HIERARCHY[currentLocation.role as EmployeeRole]
-      ) {
-        throw new HttpException(
-          { success: false, message: 'No puedes administrar empleados con un rol igual o superior al tuyo' },
-          HttpStatus.FORBIDDEN
-        );
-      }
-    }
+    if (employeeId !== currentEmployee.id) await this.assertMayManage(employeeId, currentLocation);
 
     await this.employeeService.setPIN(
       { employeeId, pin: body.pin },
@@ -292,9 +297,14 @@ export class EmployeeController {
   @Roles('OWNER', 'MANAGER')
   async resetPINLockout(
     @Param('id') employeeId: string,
-    @Req() req: GuardedRequest
+    @Req() req: RoleGuardedRequest
   ) {
     const currentEmployee = req.employee;
+
+    // Same rule as setting a PIN; the owner may unlock anyone, at any store.
+    if (req.currentLocation.role !== 'OWNER' && employeeId !== currentEmployee.id) {
+      await this.assertMayManage(employeeId, req.currentLocation);
+    }
 
     await this.employeeService.resetPINLockout(employeeId, currentEmployee.id);
 
@@ -417,6 +427,34 @@ export class EmployeeController {
       success: true,
       message: 'Location assignment removed',
     };
+  }
+
+  /**
+   * Throws unless the target is active at the session's store (404) with a lower
+   * role than the session's there (403; the owner may manage any role).
+   */
+  private async assertMayManage(employeeId: string, currentLocation: RoleGuardedRequest['currentLocation']) {
+    const targetEmployee = await this.employeeService.getEmployee(employeeId);
+    const targetAssignment = targetEmployee.assignments.find(
+      a => a.locationId === currentLocation.locationId && a.isActive
+    );
+
+    if (!targetAssignment) {
+      throw new HttpException(
+        { success: false, message: 'Ese empleado no trabaja en esta sucursal' },
+        HttpStatus.NOT_FOUND
+      );
+    }
+
+    if (
+      currentLocation.role !== 'OWNER' &&
+      ROLE_HIERARCHY[targetAssignment.role as EmployeeRole] >= ROLE_HIERARCHY[currentLocation.role as EmployeeRole]
+    ) {
+      throw new HttpException(
+        { success: false, message: 'No puedes administrar empleados con un rol igual o superior al tuyo' },
+        HttpStatus.FORBIDDEN
+      );
+    }
   }
 
   // --------------------------------------------------------------------------

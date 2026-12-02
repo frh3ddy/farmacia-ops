@@ -5,6 +5,7 @@ import { AuthController } from './auth.controller';
 import { EmployeeController } from './employee.controller';
 import { PrismaService } from '../prisma/prisma.service';
 import { LocationsModule } from '../locations/locations.module';
+import { LaborService } from '../labor/labor.service';
 import {
   DeviceGuard,
   AuthGuard,
@@ -18,6 +19,7 @@ import {
     PrismaService,
     AuthService,
     EmployeeService,
+    LaborService, // EmployeeController names Square team members (LaborModule imports this module, so not the other way)
     DeviceGuard,
     AuthGuard,
     LocationGuard,
