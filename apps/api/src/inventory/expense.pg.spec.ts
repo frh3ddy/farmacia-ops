@@ -23,6 +23,7 @@ const newLocation = async (name = 'Centro') =>
 
 /** 'done', or the refusal's message. */
 const outcome = (promise: Promise<unknown>) => promise.then(() => 'done', (e: Error) => e.message);
+const refusal = (promise: Promise<unknown>) => promise.then(() => 'done', (e: { getStatus?: () => number; response?: { code?: string } }) => [e.getStatus?.(), e.response?.code]);
 
 const invalidAmountMessage = 'El monto del gasto debe ser un número mayor que cero';
 
@@ -79,6 +80,15 @@ describe('ExpenseService request ids', () => {
       should: 'refuse each instead of returning the original expense',
       actual: outcomes,
       expected: Array(3).fill('This clientRequestId was already used for a different expense'),
+    });
+
+    assert({
+      given: 'the same reused request ids',
+      should: 'answer 409 with the code CLIENT_REQUEST_ID_REUSED',
+      actual: [
+        ...(await Promise.all([{ locationId: norte }, { type: 'UTILITIES' as const }, { amount: 501 }].map((a) => refusal(service.createExpense({ ...request, ...a }))))),
+      ],
+      expected: Array(3).fill([409, 'CLIENT_REQUEST_ID_REUSED']),
     });
   });
 
@@ -186,7 +196,8 @@ describe('ExpenseService general expenses', () => {
 describe('ExpenseService payroll by store', () => {
   const payroll = (stores: { locationId: string; workedMinutes: number }[], extra: Record<string, unknown> = {}) => ({
     teamMemberId: `TM-${Math.random()}`, periodStart: '2026-11-30', periodEnd: '2026-12-06',
-    amount: 1000, date: new Date('2026-12-07T12:00:00-06:00'), hours: async () => stores, ...extra,
+    amount: 1000, date: new Date('2026-12-07T12:00:00-06:00'), hours: async () => stores,
+    assertAccess: () => {}, personName: async () => 'Karla Ruiz', ...extra,
   });
 
   test('a person who worked at two stores', async () => {
@@ -253,6 +264,36 @@ describe('ExpenseService payroll by store', () => {
     });
   });
 
+  test('the first send and its replay arriving at once', async () => {
+    const centro = await newLocation();
+    const norte = await newLocation('Norte');
+    const input = payroll([{ locationId: centro, workedMinutes: 60 }, { locationId: norte, workedMinutes: 60 }], { clientRequestId: `pay-race-${centro}` });
+    // Both copies look up the request id before either has committed.
+    const original = prisma.expense.findMany.bind(prisma.expense);
+    let lookups = 0;
+    let bothLooked!: () => void;
+    const gate = new Promise<void>((resolve) => { bothLooked = resolve; });
+    const spy = vi.spyOn(prisma.expense, 'findMany').mockImplementation((async (args: never) => {
+      const rows = await original(args);
+      if (++lookups === 2) bothLooked();
+      if (lookups <= 2) await gate;
+      return rows;
+    }) as never);
+
+    const ids = (rows: { id: string }[]) => rows.map((e) => e.id).sort();
+    const settled = await Promise.allSettled([service.createPayrollExpenses(input), service.createPayrollExpenses(input)]);
+    spy.mockRestore();
+    const [first, second] = settled.map((s) => (s.status === 'fulfilled' ? ids(s.value) : s.reason.message));
+    const stored = ids(await prisma.expense.findMany({ where: { teamMemberId: input.teamMemberId } }));
+
+    assert({
+      given: 'a payroll payment and its offline-queue replay, both past the request-id lookup before either commits',
+      should: 'record the expenses once and return those rows to both',
+      actual: [first, second, lookups >= 2],
+      expected: [stored, stored, true],
+    });
+  });
+
   test('a replay after the hours changed in Square', async () => {
     const centro = await newLocation();
     const norte = await newLocation('Norte');
@@ -289,6 +330,219 @@ describe('ExpenseService payroll by store', () => {
         await outcome(service.createPayrollExpenses({ ...input, teamMemberId: 'someone-else' })),
       ],
       expected: Array(2).fill('This clientRequestId was already used for a different expense'),
+    });
+
+    assert({
+      given: 'the payroll request id reused',
+      should: 'answer 409 with the code CLIENT_REQUEST_ID_REUSED',
+      actual: [
+        await refusal(service.createPayrollExpenses({ ...input, amount: 999 })),
+      ],
+      expected: Array(1).fill([409, 'CLIENT_REQUEST_ID_REUSED']),
+    });
+  });
+});
+
+describe('ExpenseService payroll guards (ask 25)', () => {
+  const pay = (stores: { locationId: string; workedMinutes: number }[], extra: Record<string, unknown> = {}) => {
+    const calls = { hours: 0, access: [] as string[] };
+    return {
+      calls,
+      input: {
+        teamMemberId: `TM-${Math.random()}`, periodStart: '2026-11-30', periodEnd: '2026-12-06',
+        amount: 1000, date: new Date('2026-12-07T12:00:00-06:00'),
+        hours: async () => { calls.hours++; return stores; },
+        assertAccess: (locationId: string) => { calls.access.push(locationId); },
+        personName: async () => 'Karla Ruiz',
+        ...extra,
+      },
+    };
+  };
+  const booked = async (teamMemberId: string) =>
+    (await prisma.expense.findMany({ where: { teamMemberId }, orderBy: { amount: 'desc' } })).map((e) => [e.locationId, e.amount.toString()]);
+
+  test('a fixed salary', async () => {
+    const centro = await newLocation();
+    const norte = await newLocation('Norte');
+    const { input, calls } = pay([{ locationId: norte, workedMinutes: 60 }]);
+    await prisma.payrollConfig.create({ data: { teamMemberId: input.teamMemberId, mode: 'FIXED', fixedAmount: 1000, homeLocationId: centro } });
+
+    const result = await outcome(service.createPayrollExpenses(input));
+
+    assert({
+      given: 'a fixed-salary person, even with hours at another store',
+      should: 'book the whole amount at the home store without asking Square, checking access to that store only',
+      actual: [result, await booked(input.teamMemberId), calls.hours, calls.access],
+      expected: ['done', [[centro, '1000']], 0, [centro]],
+    });
+  });
+
+  test('a fixed salary with no shifts', async () => {
+    const centro = await newLocation();
+    const { input } = pay([]);
+    await prisma.payrollConfig.create({ data: { teamMemberId: input.teamMemberId, mode: 'FIXED', fixedAmount: 1000, homeLocationId: centro } });
+
+    assert({
+      given: 'a fixed-salary person with no hours in the period',
+      should: 'still book the payment',
+      actual: [await outcome(service.createPayrollExpenses(input)), await booked(input.teamMemberId)],
+      expected: ['done', [[centro, '1000']]],
+    });
+  });
+
+  test('a fixed salary paid at another store', async () => {
+    const centro = await newLocation();
+    const norte = await newLocation('Norte');
+    const { input, calls } = pay([{ locationId: norte, workedMinutes: 60 }]);
+    await prisma.payrollConfig.create({ data: { teamMemberId: input.teamMemberId, mode: 'FIXED', fixedAmount: 1000, homeLocationId: centro } });
+
+    const result = await outcome(service.createPayrollExpenses({ ...input, locationId: norte }));
+
+    assert({
+      given: "a locationId that isn't the fixed-salary person's home store, from a payer with access to both",
+      should: 'book the whole amount at the home store, without asking Square',
+      actual: [result, await booked(input.teamMemberId), calls.hours, calls.access],
+      expected: ['done', [[centro, '1000']], 0, [norte, centro]],
+    });
+  });
+
+  test('one store of a two-store person', async () => {
+    const centro = await newLocation();
+    const norte = await newLocation('Norte');
+    const { input, calls } = pay([{ locationId: centro, workedMinutes: 120 }, { locationId: norte, workedMinutes: 60 }]);
+
+    const result = await outcome(service.createPayrollExpenses({ ...input, amount: 400, locationId: norte }));
+
+    assert({
+      given: "a locationId and that store's part of the pay",
+      should: 'book the whole amount there only, checking access to that store only',
+      actual: [result, await booked(input.teamMemberId), calls.access],
+      expected: ['done', [[norte, '400']], [norte]],
+    });
+  });
+
+  test('a store with no hours, or unknown', async () => {
+    const centro = await newLocation();
+    const norte = await newLocation('Norte');
+    const { input } = pay([{ locationId: centro, workedMinutes: 60 }]);
+
+    assert({
+      given: 'a locationId where the person has no hours, and one that is not a store',
+      should: 'refuse each and book nothing',
+      actual: [
+        await outcome(service.createPayrollExpenses({ ...input, locationId: norte })),
+        await outcome(service.createPayrollExpenses({ ...input, locationId: crypto.randomUUID() })),
+        await booked(input.teamMemberId),
+      ],
+      expected: ['Sin horas registradas en Norte en el periodo', 'Sucursal no encontrada', []],
+    });
+  });
+
+  test('an unknown store is refused before Square is asked', async () => {
+    const centro = await newLocation();
+    const { input, calls } = pay([{ locationId: centro, workedMinutes: 60 }]);
+
+    assert({
+      given: 'a payer with access naming an id that is not a store',
+      should: 'refuse with Sucursal no encontrada without asking Square for hours',
+      actual: [await outcome(service.createPayrollExpenses({ ...input, locationId: crypto.randomUUID() })), calls.hours],
+      expected: ['Sucursal no encontrada', 0],
+    });
+  });
+
+  test('a fixed salary paid at a store the payer cannot access', async () => {
+    const centro = await newLocation();
+    const norte = await newLocation('Norte');
+    const sur = await newLocation('Sur');
+    const { input } = pay([]);
+    await prisma.payrollConfig.create({ data: { teamMemberId: input.teamMemberId, mode: 'FIXED', fixedAmount: 1000, homeLocationId: centro } });
+    const onlyNorte = (id: string) => { if (id !== norte) throw new Error('No tienes acceso a esta sucursal'); };
+
+    assert({
+      given: "a payer with access only to Norte naming a third store for a person paid fixed at Centro",
+      should: 'refuse for access (not reveal the home store) and book nothing',
+      actual: [await outcome(service.createPayrollExpenses({ ...input, locationId: sur, assertAccess: onlyNorte })), await booked(input.teamMemberId)],
+      expected: ['No tienes acceso a esta sucursal', []],
+    });
+  });
+
+  test('access is checked before Square is asked', async () => {
+    const centro = await newLocation();
+    const { input, calls } = pay([{ locationId: centro, workedMinutes: 60 }]);
+    const deny = () => { throw new Error('No tienes acceso a esta sucursal'); };
+
+    assert({
+      given: "a payer without access to the named store",
+      should: 'refuse without asking Square for hours',
+      actual: [await outcome(service.createPayrollExpenses({ ...input, locationId: centro, assertAccess: deny })), calls.hours],
+      expected: ['No tienes acceso a esta sucursal', 0],
+    });
+  });
+
+  test('a person already paid for an overlapping period', async () => {
+    const centro = await newLocation();
+    const norte = await newLocation('Norte');
+    const { input } = pay([{ locationId: centro, workedMinutes: 60 }, { locationId: norte, workedMinutes: 60 }]);
+    // Paid earlier at Centro (by /upcoming/:id/pay or before this deploy), for dates that overlap.
+    await prisma.expense.create({ data: {
+      locationId: centro, type: 'PAYROLL', amount: 500, date: new Date('2026-12-05'), teamMemberId: input.teamMemberId,
+      periodStart: new Date('2026-12-01'), periodEnd: new Date('2026-12-07'),
+    } });
+
+    assert({
+      given: 'a split payment touching a store already paid, then only the store still owed',
+      should: 'refuse the first with 409 and book the second',
+      actual: [
+        await service.createPayrollExpenses(input).then(() => 'done', (e) => [e.getStatus?.(), e.message]),
+        await outcome(service.createPayrollExpenses({ ...input, amount: 500, locationId: norte })),
+        await booked(input.teamMemberId),
+      ],
+      expected: [
+        [409, 'Ya se le pagó a Karla Ruiz en Centro por un periodo que se cruza'],
+        'done',
+        [[centro, '500'], [norte, '500']],
+      ],
+    });
+  });
+
+  test('the name for a 409 is asked after the lock is let go', async () => {
+    const centro = await newLocation();
+    const { input } = pay([{ locationId: centro, workedMinutes: 60 }]);
+    await prisma.expense.create({ data: {
+      locationId: centro, type: 'PAYROLL', amount: 500, date: new Date('2026-12-05'), teamMemberId: input.teamMemberId,
+      periodStart: new Date('2026-12-01'), periodEnd: new Date('2026-12-07'),
+    } });
+    // personName asks Square; it must not hold the payroll lock (or the 5 s transaction) while it waits.
+    let txOpen = false;
+    const original = prisma.$transaction.bind(prisma);
+    const spy = vi.spyOn(prisma, '$transaction').mockImplementation(((fn: never) => {
+      txOpen = true;
+      return original(fn).finally(() => { txOpen = false; });
+    }) as never);
+    const askedDuringTx: boolean[] = [];
+    const personName = async () => { askedDuringTx.push(txOpen); return 'Karla Ruiz'; };
+
+    const result = await service.createPayrollExpenses({ ...input, personName }).then(() => 'done', (e) => [e.getStatus?.(), e.message]);
+    spy.mockRestore();
+
+    assert({
+      given: 'an overlapping payment found inside the payroll lock',
+      should: 'refuse with the same 409, asking the name only once the transaction is closed',
+      actual: [result, askedDuringTx],
+      expected: [[409, 'Ya se le pagó a Karla Ruiz en Centro por un periodo que se cruza'], [false]],
+    });
+  });
+
+  test('a replay is not a double pay', async () => {
+    const centro = await newLocation();
+    const { input } = pay([{ locationId: centro, workedMinutes: 60 }], { clientRequestId: `guard-${Math.random()}` });
+    const first = await service.createPayrollExpenses(input);
+
+    assert({
+      given: 'the same payment resent with its request id',
+      should: 'return the first rows instead of refusing as already paid',
+      actual: (await service.createPayrollExpenses(input)).map((e) => e.id),
+      expected: first.map((e) => e.id),
     });
   });
 });
