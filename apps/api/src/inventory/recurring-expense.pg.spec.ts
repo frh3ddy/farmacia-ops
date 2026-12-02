@@ -23,6 +23,7 @@ const newLocation = async (name = 'Centro') =>
 
 /** 'done', or the refusal's message. */
 const outcome = (promise: Promise<unknown>) => promise.then(() => 'done', (e: Error) => e.message);
+const refusal = (promise: Promise<unknown>) => promise.then(() => 'done', (e: { getStatus?: () => number; response?: { code?: string } }) => [e.getStatus?.(), e.response?.code]);
 
 /** A valid monthly rent rule; override any field. */
 const rent = (locationId: string | null, overrides: Record<string, unknown> = {}) => ({
@@ -73,6 +74,69 @@ describe('RecurringExpenseService rules', () => {
       should: 'drop the amount (it is estimated) and make the payroll rule a PAYROLL expense',
       actual: [luz.amount, nomina.type, nomina.dayOfMonth, nomina.weekday],
       expected: [null, 'PAYROLL', null, 6],
+    });
+  });
+
+  test('one payroll rule per store', async () => {
+    const centro = await newLocation('Centro');
+    const norte = await newLocation('Norte');
+    const payroll = (locationId: string, overrides: Record<string, unknown> = {}) =>
+      rent(locationId, { type: 'PAYROLL', name: 'Nómina', kind: 'PAYROLL', amount: undefined, freq: 'WEEKLY', dayOfMonth: undefined, weekday: 6, ...overrides });
+    await service.createRule(payroll(centro));
+    const atNorte = await service.createRule(payroll(norte));
+    const luz = await service.createRule(rent(centro, { type: 'UTILITIES', name: 'Luz', kind: 'VARIES' }));
+
+    assert({
+      given: 'a second payroll rule at a store, a varying bill there, and payroll at another store',
+      should: 'refuse the second payroll with 409 PAYROLL_RULE_EXISTS naming the store, and keep the others',
+      actual: [
+        await refusal(service.createRule(payroll(centro, { name: 'Nómina 2' }))),
+        await outcome(service.createRule(payroll(centro, { name: 'Nómina 2' }))),
+        await prisma.recurringExpense.count({ where: { locationId: centro, kind: 'PAYROLL' } }),
+      ],
+      expected: [[409, 'PAYROLL_RULE_EXISTS'], 'Ya hay una nómina en Centro', 1],
+    });
+
+    assert({
+      given: "an edit that moves Norte's payroll to Centro, and one that turns Centro's bill into payroll",
+      should: 'refuse both and change neither',
+      actual: [
+        await refusal(service.updateRule(atNorte.id, { locationId: centro })),
+        await refusal(service.updateRule(luz.id, { kind: 'PAYROLL', amount: undefined })),
+        (await prisma.recurringExpense.findUniqueOrThrow({ where: { id: atNorte.id } })).locationId,
+        (await prisma.recurringExpense.findUniqueOrThrow({ where: { id: luz.id } })).kind,
+      ],
+      expected: [[409, 'PAYROLL_RULE_EXISTS'], [409, 'PAYROLL_RULE_EXISTS'], norte, 'VARIES'],
+    });
+  });
+
+  test('two payroll rules for one store sent at once', async () => {
+    const locationId = await newLocation();
+    const payroll = rent(locationId, { kind: 'PAYROLL', amount: undefined, freq: 'WEEKLY', dayOfMonth: undefined, weekday: 6 });
+
+    const outcomes = await Promise.all([outcome(service.createRule(payroll)), outcome(service.createRule(payroll))]);
+
+    assert({
+      given: 'two devices creating payroll for the same store at the same moment',
+      should: 'save one and refuse the other',
+      actual: [outcomes.sort(), await prisma.recurringExpense.count({ where: { locationId, kind: 'PAYROLL' } })],
+      expected: [['Ya hay una nómina en Centro', 'done'], 1],
+    });
+  });
+
+  test('an empty store id', async () => {
+    const locationId = await newLocation();
+    const { id } = await service.createRule(rent(locationId));
+
+    assert({
+      given: "locationId '' on a new rule and on an edit",
+      should: 'refuse both with 400 instead of failing on the database',
+      actual: [
+        await refusal(service.createRule(rent(''))),
+        await outcome(service.createRule(rent(''))),
+        await refusal(service.updateRule(id, { locationId: '' })),
+      ],
+      expected: [[400, undefined], 'Sucursal no válida', [400, undefined]],
     });
   });
 
@@ -531,6 +595,39 @@ describe('RecurringExpenseService pay', () => {
     });
   });
 
+  test('a payroll payment and its replay arriving at once', async () => {
+    const centro = await newLocation();
+    const ana = `ana-${centro}`;
+    const nomina = await service.createRule(rent(centro, { type: 'PAYROLL', name: 'Nómina', kind: 'PAYROLL', amount: null, freq: 'WEEKLY', dayOfMonth: null, weekday: 6, startDate: '2026-11-21' }));
+    const staff = async () => [{ teamMemberId: ana, name: 'Ana', shifts: [{ date: '2026-11-15', locationId: centro, workedMinutes: 300, cost: 250 }] }];
+    const body = { date: '2026-11-21', clientRequestId: `nomina-race-${centro}` };
+    // Both copies look up the request id (outside the transaction) before either has committed.
+    const original = prisma.expense.findMany.bind(prisma.expense);
+    let lookups = 0;
+    let bothLooked!: () => void;
+    const gate = new Promise<void>((resolve) => { bothLooked = resolve; });
+    const spy = vi.spyOn(prisma.expense, 'findMany').mockImplementation((async (args: never) => {
+      const rows = await original(args);
+      if (++lookups === 2) bothLooked();
+      if (lookups <= 2) await gate;
+      return rows;
+    }) as never);
+
+    const ids = (rows: { id: string }[]) => rows.map((e) => e.id).sort();
+    const pay = () => service.pay(`${nomina.id}:2026-11-21`, body, { staff, assertAccess: () => undefined });
+    const settled = await Promise.allSettled([pay(), pay()]);
+    spy.mockRestore();
+    const [first, second] = settled.map((s) => (s.status === 'fulfilled' ? ids(s.value) : s.reason.message));
+    const stored = ids(await prisma.expense.findMany({ where: { teamMemberId: ana } }));
+
+    assert({
+      given: 'a payroll payment and its offline-queue replay, both past the request-id lookup before either commits',
+      should: 'book Ana once and return those rows to both',
+      actual: [first, second, stored.length, lookups >= 2],
+      expected: [stored, stored, 1, true],
+    });
+  });
+
   describe('other stores with their own payday', () => {
     const weekly = (locationId: string, overrides: Record<string, unknown> = {}) => service.createRule(rent(locationId, { type: 'PAYROLL', name: 'Nómina', kind: 'PAYROLL', amount: null, freq: 'WEEKLY', dayOfMonth: null, weekday: 6, startDate: '2026-11-21', ...overrides }));
     const setup = async () => {
@@ -582,6 +679,68 @@ describe('RecurringExpenseService pay', () => {
         should: 'refuse, naming Norte, and book nothing more',
         actual: [await outcome(payAna()), await prisma.expense.count({ where: { teamMemberId: ana } })],
         expected: ['Ya se le pagó a Ana en Norte por un periodo que se cruza', 1],
+      });
+    });
+
+    test('the payment resent after linking a row to Norte', async () => {
+      const { centro, norte, ana, staff } = await setup();
+      const norteNomina = await weekly(norte);
+      const centroNomina = (await prisma.recurringExpense.findFirst({ where: { locationId: centro } }))!;
+      const body = { date: '2026-11-21', includeOtherStores: true, clientRequestId: `nomina-resend-${centro}` };
+      const pay = () => service.pay(`${centroNomina.id}:2026-11-21`, body, { staff, assertAccess: () => undefined });
+      const first = await pay();
+      const again = await pay().then((rows) => rows.map((e) => e.id), (e: Error) => e.message);
+
+      assert({
+        given: "Centro's payroll with Ana's Norte hours linked to Norte's rule, sent again (its response was lost)",
+        should: 'return the rows the first one booked, and book nothing more',
+        actual: [first.map((e) => e.recurringExpenseId), again, await prisma.expense.count({ where: { teamMemberId: ana } })],
+        expected: [[centroNomina.id, norteNomina.id], first.map((e) => e.id), 2],
+      });
+    });
+
+    test('a request id already used for another payment', async () => {
+      const { centro, norte, ana } = await setup();
+      const beto = `beto-${centro}`; // Centro only, so Norte's own payroll would never book him
+      const staff = async () => [
+        { teamMemberId: ana, name: 'Ana', shifts: [{ date: '2026-11-15', locationId: centro, workedMinutes: 60, cost: 50 }, { date: '2026-11-16', locationId: norte, workedMinutes: 180, cost: 150 }] },
+        { teamMemberId: beto, name: 'Beto', shifts: [{ date: '2026-11-15', locationId: centro, workedMinutes: 60, cost: 50 }] },
+      ];
+      const norteNomina = await weekly(norte);
+      const centroNomina = (await prisma.recurringExpense.findFirst({ where: { locationId: centro } }))!;
+      const otherNomina = await weekly(await newLocation('Sur')); // one payroll rule per store, so another rule is another store's
+      const renta = await service.createRule(rent(centro, { startDate: '2026-11-01' }));
+      const ctx = { staff, assertAccess: () => undefined };
+      const key = `nomina-reused-${centro}`;
+      await service.pay(`${centroNomina.id}:2026-11-21`, { date: '2026-11-21', includeOtherStores: true, clientRequestId: key }, ctx);
+      await service.pay(`${renta.id}:2026-11-01`, { date: '2026-11-02', clientRequestId: `renta-${centro}` }, ctx);
+      const reuse = (occurrence: string, clientRequestId = key) =>
+        outcome(service.pay(occurrence, { date: '2026-11-21', includeOtherStores: true, clientRequestId }, ctx));
+
+      assert({
+        given: "Centro's payroll key sent for Sur's payroll rule, another week, Centro's rent, Norte's payroll; and the rent key sent for payroll",
+        should: 'refuse each as a different expense',
+        actual: [
+          await reuse(`${otherNomina.id}:2026-11-21`),
+          await reuse(`${centroNomina.id}:2026-11-28`),
+          await reuse(`${renta.id}:2026-12-01`),
+          await reuse(`${norteNomina.id}:2026-11-21`),
+          await reuse(`${centroNomina.id}:2026-11-21`, `renta-${centro}`),
+        ],
+        expected: Array(5).fill('This clientRequestId was already used for a different expense'),
+      });
+
+      assert({
+        given: 'the same five reused keys',
+        should: 'answer 409 with the code CLIENT_REQUEST_ID_REUSED',
+        actual: [
+          await refusal(service.pay(`${otherNomina.id}:2026-11-21`, { date: '2026-11-21', includeOtherStores: true, clientRequestId: key }, ctx)),
+          await refusal(service.pay(`${centroNomina.id}:2026-11-28`, { date: '2026-11-21', includeOtherStores: true, clientRequestId: key }, ctx)),
+          await refusal(service.pay(`${renta.id}:2026-12-01`, { date: '2026-11-21', includeOtherStores: true, clientRequestId: key }, ctx)),
+          await refusal(service.pay(`${norteNomina.id}:2026-11-21`, { date: '2026-11-21', includeOtherStores: true, clientRequestId: key }, ctx)),
+          await refusal(service.pay(`${centroNomina.id}:2026-11-21`, { date: '2026-11-21', includeOtherStores: true, clientRequestId: `renta-${centro}` }, ctx)),
+        ],
+        expected: Array(5).fill([409, 'CLIENT_REQUEST_ID_REUSED']),
       });
     });
   });

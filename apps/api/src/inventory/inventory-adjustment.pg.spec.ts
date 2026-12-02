@@ -35,6 +35,7 @@ async function productWithBatches(batches: Array<{ quantity: number; unitCost: n
   }
   return { productId: product.id, batches: created };
 }
+const refusal = (promise: Promise<unknown>) => promise.then(() => 'done', (e: { getStatus?: () => number; response?: { code?: string } }) => [e.getStatus?.(), e.response?.code]);
 
 describe('InventoryAdjustmentService.createAdjustment (Postgres)', () => {
   test('a removal spanning two batches', async () => {
@@ -167,6 +168,13 @@ describe('InventoryAdjustmentService.createAdjustment (Postgres)', () => {
       should: "refuse it rather than return the other adjustment or skip this one",
       actual: outcomes,
       expected: Array(3).fill('This clientRequestId was already used for a different adjustment'),
+    });
+
+    assert({
+      given: 'a request id reused for another location, quantity or type',
+      should: 'answer 409 with the code CLIENT_REQUEST_ID_REUSED',
+      actual: await Promise.all(attempts.map((a) => refusal(service.createAdjustment({ ...a, clientRequestId })))),
+      expected: Array(3).fill([409, 'CLIENT_REQUEST_ID_REUSED']),
     });
   });
 

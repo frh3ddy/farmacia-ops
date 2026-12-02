@@ -86,6 +86,7 @@ describe('ProductsService.syncProducts', () => {
 describe('ProductsService.getProducts search by the end of the barcode', () => {
   // A random 13-digit barcode, so tests in this file don't share endings by chance.
   const gtin13 = () => `750${String(Math.floor(Math.random() * 1e10)).padStart(10, '0')}`;
+  // Negative tests name their product without digits: a digit query also finds a number in the name/SKU that starts with those digits.
   const ids = async (search: string, location = centro) =>
     (await new ProductsService(prisma).getProducts(location, { search })).data.map((p) => p.id);
 
@@ -103,7 +104,7 @@ describe('ProductsService.getProducts search by the end of the barcode', () => {
 
   test('four digits and three digits', async () => {
     const gtin = gtin13();
-    const product = await prisma.product.create({ data: { name: `Caja ${code()}`, gtin } });
+    const product = await prisma.product.create({ data: { name: 'Caja sin dígitos', gtin } });
 
     assert({
       given: 'the last 4 digits of the barcode',
@@ -121,7 +122,7 @@ describe('ProductsService.getProducts search by the end of the barcode', () => {
 
   test('digits from the middle of the barcode', async () => {
     const gtin = gtin13();
-    const product = await prisma.product.create({ data: { name: `Caja ${code()}`, gtin } });
+    const product = await prisma.product.create({ data: { name: 'Caja sin dígitos', gtin } });
 
     assert({
       given: 'digits from the middle of the barcode, not its end',

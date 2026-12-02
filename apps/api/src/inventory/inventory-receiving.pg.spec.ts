@@ -19,6 +19,7 @@ beforeAll(async () => {
 afterAll(() => stop?.());
 
 const notCutOverMessage = 'Esta sucursal aún no ha hecho su corte. Los movimientos de inventario se podrán registrar cuando termine.';
+const refusal = (promise: Promise<unknown>) => promise.then(() => 'done', (e: { getStatus?: () => number; response?: { code?: string } }) => [e.getStatus?.(), e.response?.code]);
 
 describe('InventoryReceivingService.receiveInventory cutover (Postgres)', () => {
   test('a location not cut over yet', async () => {
@@ -81,6 +82,13 @@ describe('InventoryReceivingService.receiveInventory request ids (Postgres)', ()
       should: 'refuse each instead of returning the original receiving, and add no stock',
       actual: [outcomes, (await prisma.inventory.aggregate({ where: { productId }, _sum: { quantity: true } }))._sum.quantity],
       expected: [Array(4).fill('This clientRequestId was already used for a different receiving'), 5],
+    });
+
+    assert({
+      given: 'the receiving request id reused',
+      should: 'answer 409 with the code CLIENT_REQUEST_ID_REUSED',
+      actual: await Promise.all([{ locationId: norte }, { productId: 'other' }, { quantity: 6 }, { unitCost: 3 }].map((a) => refusal(service.receiveInventory({ ...request, ...a })))),
+      expected: Array(4).fill([409, 'CLIENT_REQUEST_ID_REUSED']),
     });
   });
 
