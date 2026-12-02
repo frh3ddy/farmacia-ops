@@ -33,20 +33,24 @@ export class ProductArchiveService {
   }
 
   private async setArchived(productId: string, archived: boolean): Promise<{ product: Product }> {
-    const product = await this.prisma.product.findUnique({ where: { id: productId }, include: { catalogMappings: true } });
+    const product = await this.prisma.product.findUnique({
+      where: { id: productId },
+      include: { catalogMappings: true, soldOnlyAtLocation: { select: { squareId: true } } },
+    });
     if (!product) throw new NotFoundException('Producto no encontrado');
     if (!product.tracksInventory) throw new BadRequestException('Los productos de Yastás no se archivan');
     if (product.isDiscontinued === archived) throw new ConflictException(archived ? 'Ya está archivado' : 'No está archivado');
     if (archived) {
       // ponytail: checked before Square, not locked; a receiving in that moment lands on an archived product (still counted, unarchive shows it).
-      const { _sum } = await this.prisma.inventory.aggregate({ where: { productId }, _sum: { quantity: true } });
-      if ((_sum.quantity ?? 0) > 0) throw new ConflictException('Tiene existencias; ajústalas antes de archivar');
+      const onShelf = await this.prisma.inventory.findFirst({ where: { productId, quantity: { gt: 0 } }, select: { id: true } });
+      if (onShelf) throw new ConflictException('Tiene existencias; ajústalas antes de archivar');
     }
 
     const variationIds = [...new Set(product.catalogMappings.filter(isSquareMapping).map((m) => m.squareVariationId))];
+    const onlyAt = product.soldOnlyAtLocation?.squareId ?? null; // a one-store product comes back only there
     if (variationIds.length) {
       try {
-        await this.setArchivedInSquare(variationIds, archived);
+        await this.setArchivedInSquare(variationIds, archived, onlyAt);
       } catch (error) {
         this.logger.error(`[PRODUCT] Square refused to ${archived ? 'archive' : 'unarchive'} ${productId}: ${error}`);
         throw new BadGatewayException('No se pudo guardar en Square; no se cambió nada');
@@ -57,7 +61,7 @@ export class ProductArchiveService {
       return { product: await this.prisma.product.update({ where: { id: productId }, data: { isDiscontinued: archived } }) };
     } catch (error) {
       if (variationIds.length) {
-        await this.setArchivedInSquare(variationIds, !archived).catch((e) =>
+        await this.setArchivedInSquare(variationIds, !archived, onlyAt).catch((e) =>
           this.logger.error(`[PRODUCT] Square kept ${productId} ${archived ? 'archived' : 'unarchived'} after the app refused; out of sync: ${e}`),
         );
       }
@@ -69,9 +73,15 @@ export class ProductArchiveService {
    * Archives (or brings back) the product's Square items. An item is archived only
    * when every variation on it is the product's; on an item shared with other
    * products, just the product's variations leave (or return to) every store, so
-   * the siblings stay on the register. Each item goes back as Square returned it.
+   * the siblings stay on the register. A variation brought back shows where the app
+   * sells it: `onlyAt` (a Square location id) for a one-store product, else every
+   * store. Each item goes back as Square returned it.
    */
-  async setArchivedInSquare(variationIds: string[], archived: boolean): Promise<void> {
+  async setArchivedInSquare(variationIds: string[], archived: boolean, onlyAt: string | null = null): Promise<void> {
+    const shown = onlyAt
+      ? { presentAtAllLocations: false, presentAtLocationIds: [onlyAt], absentAtLocationIds: undefined }
+      : { presentAtAllLocations: true, presentAtLocationIds: undefined, absentAtLocationIds: undefined };
+    const hidden = { presentAtAllLocations: false, presentAtLocationIds: [], absentAtLocationIds: undefined };
     const client = this.getSquareClient();
     const { objects = [], relatedObjects = [] } = await client.catalog.batchGet({ objectIds: variationIds, includeRelatedObjects: true });
     const mine = new Set(objects.map((o) => o.id)); // a variation deleted in Square is skipped
@@ -88,16 +98,14 @@ export class ProductArchiveService {
             itemData: {
               ...item.itemData,
               variations: variations.map((v) =>
-                mine.has(v.id)
-                  ? { ...v, presentAtAllLocations: !archived, presentAtLocationIds: archived ? [] : undefined, absentAtLocationIds: undefined }
-                  : v,
+                mine.has(v.id) ? { ...v, ...(archived ? hidden : shown) } : v,
               ),
             },
           };
       // Bringing back a whole item also puts back a variation an older archive hid.
       if (whole && !archived) {
         object.itemData.variations = variations.map((v) =>
-          v.presentAtAllLocations || v.presentAtLocationIds?.length ? v : { ...v, presentAtAllLocations: true },
+          v.presentAtAllLocations || v.presentAtLocationIds?.length ? v : { ...v, ...shown },
         );
       }
       await client.catalog.object.upsert({ idempotencyKey: randomUUID(), object });
