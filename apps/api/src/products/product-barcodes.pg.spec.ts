@@ -1,0 +1,255 @@
+/**
+ * A product's barcodes (#21) against a real Postgres engine (see testing/pglite.ts)
+ * and a recorded Square: the main code is Square's upc and goes there first; extra
+ * and retired codes are app only, and every kind scans.
+ */
+import { assert } from 'riteway/vitest';
+import { Reflector } from '@nestjs/core';
+import { startPostgres } from '../testing/pglite';
+import { PrismaService } from '../prisma/prisma.service';
+import { ProductsService } from './products.service';
+import { ProductBarcodeService } from './product-barcodes';
+import { ProductsController } from './products.controller';
+import { ROLES_KEY } from '../auth/guards/auth.guard';
+
+let prisma: PrismaService;
+let stop: () => Promise<void>;
+let centro: string;
+
+beforeAll(async () => {
+  ({ prisma, stop } = await startPostgres());
+  ({ id: centro } = await prisma.location.create({ data: { squareId: 'SQ-CENTRO', name: 'Centro' } }));
+}, 120_000);
+
+afterAll(() => stop?.());
+
+let serial = 0;
+const unique = () => `${Date.now()}${++serial}`;
+/** A fresh 13-digit code no other test uses. */
+const code = () => `75${String(Date.now()).slice(-8)}${String(++serial).padStart(3, '0')}`;
+
+async function newProduct(data: object = {}) {
+  const product = await prisma.product.create({ data: { name: `Codigos-${unique()}`, gtin: code(), ...data } });
+  await prisma.catalogMapping.create({ data: { productId: product.id, squareVariationId: `VAR-${unique()}`, locationId: null } });
+  return product;
+}
+
+/** The barcode service with Square recorded; `refuse` makes Square fail. */
+function barcodesWithSquare(refuse = false) {
+  const products = new ProductsService(prisma);
+  const square = vi.spyOn(products, 'updateItemInSquare').mockImplementation(async () => {
+    if (refuse) throw new Error('Square is down');
+  });
+  return { barcodes: new ProductBarcodeService(prisma, products), products, square };
+}
+
+const outcome = (p: Promise<unknown>) =>
+  p.then(
+    () => 'done',
+    (e: any) => [e.getStatus?.(), e.getResponse?.().message ?? e.message],
+  );
+const codes = (set: { main: { code: string } | null; extra: { code: string }[]; retired: { code: string }[] }) => [
+  set.main?.code ?? null,
+  set.extra.map((b) => b.code),
+  set.retired.map((b) => b.code),
+];
+const listedIds = async (search: string, exact = false) =>
+  (await new ProductsService(prisma).getProducts(centro, { search, exact })).data.map((p: { id: string }) => p.id);
+
+describe('ProductBarcodeService (Postgres)', () => {
+  test('a product with only its main code', async () => {
+    const { barcodes } = barcodesWithSquare();
+    const product = await newProduct();
+
+    assert({
+      given: 'a product with a main code and no others',
+      should: 'show the main code, on it since the product was created',
+      actual: await barcodes.getBarcodes(product.id),
+      expected: { main: { code: product.gtin!, since: product.createdAt }, extra: [], retired: [] },
+    });
+  });
+
+  test('adding extra and retired codes', async () => {
+    const { barcodes, square } = barcodesWithSquare();
+    const product = await newProduct();
+    const [extra, old] = [code(), code()];
+
+    const saved = await barcodes.setBarcodes(product.id, { main: product.gtin, extra: [extra], retired: [old] });
+    const [stored] = await prisma.productBarcode.findMany({ where: { productId: product.id, kind: 'RETIRED' } });
+
+    assert({
+      given: 'an extra and a retired code added, the main code unchanged',
+      should: 'save both in the app only, the retired one dated, without calling Square',
+      actual: [codes(saved), stored.retiredAt instanceof Date, saved.retired[0].retiredAt?.getTime() === stored.retiredAt?.getTime(), square.mock.calls.length],
+      expected: [[product.gtin, [extra], [old]], true, true, 0],
+    });
+  });
+
+  test('a new box replaces the old one', async () => {
+    const { barcodes, square } = barcodesWithSquare();
+    const product = await newProduct();
+    const fresh = code();
+
+    const saved = await barcodes.setBarcodes(product.id, { main: fresh, extra: [], retired: [product.gtin!] });
+
+    assert({
+      given: '"Es la nueva presentación": a new main code, the old main retired',
+      should: "send the new code to Square, keep the old code's date and retire it, and date the new main from now",
+      actual: [
+        codes(saved),
+        square.mock.calls.map((c) => c[1]),
+        (await prisma.product.findUniqueOrThrow({ where: { id: product.id } })).gtin,
+        saved.retired[0].since.getTime() === product.createdAt.getTime(),
+        saved.retired[0].retiredAt instanceof Date,
+        saved.main!.since.getTime() > product.createdAt.getTime(),
+      ],
+      expected: [[fresh, [], [product.gtin]], [{ upc: fresh }], fresh, true, true, true],
+    });
+  });
+
+  test('dates survive a change of kind', async () => {
+    const { barcodes } = barcodesWithSquare();
+    const product = await newProduct();
+    const [a, b] = [code(), code()];
+    const first = await barcodes.setBarcodes(product.id, { main: product.gtin, extra: [a, b], retired: [] });
+    const since = (set: typeof first, c: string) => [...(set.main ? [set.main] : []), ...set.extra, ...set.retired].find((x) => x.code === c)!.since.getTime();
+
+    const second = await barcodes.setBarcodes(product.id, { main: a, extra: [], retired: [b] });
+    const third = await barcodes.setBarcodes(product.id, { main: a, extra: [b], retired: [] });
+
+    assert({
+      given: 'an extra code made main, another retired and then brought back',
+      should: 'keep when each code was added, and clear the retirement',
+      actual: [since(second, a) === since(first, a), since(second, b) === since(first, b), since(third, b) === since(first, b), third.extra[0].retiredAt ?? null],
+      expected: [true, true, true, null],
+    });
+  });
+
+  test('what refuses a change', async () => {
+    const { barcodes, square } = barcodesWithSquare();
+    const product = await newProduct();
+    const extra = code();
+
+    assert({
+      given: 'a code with letters, a code too short, a code listed twice, and an unknown product',
+      should: 'refuse each in Spanish and not call Square',
+      actual: [
+        await outcome(barcodes.setBarcodes(product.id, { main: product.gtin, extra: ['ABC123'], retired: [] })),
+        await outcome(barcodes.setBarcodes(product.id, { main: '1234', extra: [], retired: [] })),
+        await outcome(barcodes.setBarcodes(product.id, { main: product.gtin, extra: [extra], retired: [extra] })),
+        await outcome(barcodes.setBarcodes(product.id, { main: extra, extra: [`0${extra}`], retired: [] })),
+        await outcome(barcodes.setBarcodes('no-such-product', { main: null, extra: [], retired: [] })),
+        await outcome(barcodes.setBarcodes(product.id, { main: product.gtin, extra: 'x' as any, retired: [] })),
+        square.mock.calls.length,
+      ],
+      expected: [
+        [400, 'Código inválido: ABC123'],
+        [400, 'Código inválido: 1234'],
+        [400, `El código ${extra} está repetido`],
+        [400, `El código ${extra} está repetido`],
+        [404, 'Producto no encontrado'],
+        [400, 'Envía main, extra y retired'],
+        0,
+      ],
+    });
+  });
+
+  test('Square refuses a new main code', async () => {
+    const { barcodes } = barcodesWithSquare(true);
+    const product = await newProduct();
+
+    assert({
+      given: 'a new main code and an extra that Square refuses',
+      should: 'answer 502 and change nothing',
+      actual: [
+        await outcome(barcodes.setBarcodes(product.id, { main: code(), extra: [code()], retired: [] })),
+        (await prisma.product.findUniqueOrThrow({ where: { id: product.id } })).gtin,
+        await prisma.productBarcode.count({ where: { productId: product.id } }),
+      ],
+      expected: [[502, 'No se pudo guardar en Square; no se cambió nada'], product.gtin, 0],
+    });
+  });
+
+  test('every code scans', async () => {
+    const { barcodes, products } = barcodesWithSquare();
+    const product = await newProduct();
+    const [extra, old] = [code(), code()];
+    const { cursor } = await products.syncProducts(centro, undefined, 100_000);
+
+    await barcodes.setBarcodes(product.id, { main: product.gtin, extra: [extra], retired: [old] });
+    const sync = await products.syncProducts(centro, cursor);
+    const row = sync.data.find((p: { id: string }) => p.id === product.id) as any;
+
+    assert({
+      given: 'a product scanned by its extra code, its retired code and the end of its extra code, and the phone syncing',
+      should: 'find it each time and send the phone its codes',
+      actual: [
+        (await listedIds(extra, true)).includes(product.id),
+        (await listedIds(old, true)).includes(product.id),
+        (await listedIds(extra.slice(-6))).includes(product.id),
+        row?.barcodes?.map((b: { code: string; kind: string }) => [b.code, b.kind]),
+      ],
+      expected: [true, true, true, [[extra, 'EXTRA'], [old, 'RETIRED']]],
+    });
+  });
+
+  test('editing the main code in Editar producto', async () => {
+    const { products } = barcodesWithSquare();
+    const product = await newProduct();
+    const fresh = code();
+
+    await products.updateProduct(product.id, { gtin: fresh });
+    const set = await new ProductBarcodeService(prisma, products).getBarcodes(product.id);
+
+    assert({
+      given: 'the main code changed through PATCH /products/:id',
+      should: 'date it from the change',
+      actual: [set.main?.code, set.main!.since.getTime() > product.createdAt.getTime()],
+      expected: [fresh, true],
+    });
+  });
+});
+
+describe('ProductsController barcode and category routes', () => {
+  test('roles', () => {
+    const roles = (name: keyof ProductsController) => new Reflector().get(ROLES_KEY, ProductsController.prototype[name] as any);
+
+    assert({
+      given: 'reading and replacing barcodes, and creating a category',
+      should: 'let owner and manager read the codes; only the owner changes them or adds a category',
+      actual: [roles('getBarcodes'), roles('setBarcodes'), roles('createCategory')],
+      expected: [['OWNER', 'MANAGER'], ['OWNER'], ['OWNER']],
+    });
+  });
+});
+
+describe('ProductsService.createCategory (Postgres)', () => {
+  test('a category and a subcategory', async () => {
+    const products = new ProductsService(prisma);
+    const name = `Curación ${unique()}`;
+    const parent = await products.createCategory({ name: `  ${name}  ` });
+    const child = await products.createCategory({ name: 'Gasas', parentId: parent.id });
+
+    assert({
+      given: 'a new category, trimmed, and a subcategory under it',
+      should: 'create both',
+      actual: [[parent.name, parent.parentId], [child.name, child.parentId]],
+      expected: [[name, null], ['Gasas', parent.id]],
+    });
+
+    assert({
+      given: 'an empty name, an unknown parent, and the same name again with other accents and case',
+      should: 'refuse each in Spanish',
+      actual: [
+        await outcome(products.createCategory({ name: '  ' })),
+        await outcome(products.createCategory({ name: 'Vendas', parentId: 'no-such-category' })),
+        await outcome(products.createCategory({ name: 'GASÁS', parentId: parent.id })),
+      ],
+      expected: [
+        [400, 'Escribe el nombre de la categoría'],
+        [404, 'Categoría no encontrada'],
+        [409, 'Ya existe esa categoría'],
+      ],
+    });
+  });
+});

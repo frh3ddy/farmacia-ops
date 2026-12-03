@@ -212,7 +212,7 @@ describe('ProductsController archive routes', () => {
   });
 
   test('the archived list', async () => {
-    const controller = new ProductsController(new ProductsService(prisma), prisma, {} as any, {} as any, {} as any, new ProductArchiveService(prisma));
+    const controller = new ProductsController(new ProductsService(prisma), prisma, {} as any, {} as any, {} as any, new ProductArchiveService(prisma), {} as any, {} as any);
     const product = await newProduct({ isDiscontinued: true });
     const as = (role: string) => {
       const here = { locationId: centro, role, isActive: true };

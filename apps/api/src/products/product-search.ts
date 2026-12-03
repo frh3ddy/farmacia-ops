@@ -130,14 +130,16 @@ export function fuzzyMatchSql(tokens: string[], query: string, locationId?: stri
 
 /**
  * A typed barcode ending (the digits printed under the bars, for a box that
- * won't scan): products whose barcode ends with it. Ending only, so "0600"
+ * won't scan): products whose main, extra or retired barcode ends with it. Ending only, so "0600"
  * never hits the middle of 7503006001234.
  * ponytail: sequential scan on gtin, fine at a few thousand products; index reverse(gtin) if Product grows large.
  */
 export function barcodeEndSql(digits: string, locationId?: string): Prisma.Sql {
   return Prisma.sql`
     SELECT p.id FROM "Product" p
-    WHERE p.gtin LIKE ${`%${escapeLike(digits)}`} ${soldAtSql(locationId)}
+    WHERE (p.gtin LIKE ${`%${escapeLike(digits)}`}
+      OR EXISTS (SELECT 1 FROM "ProductBarcode" b WHERE b."productId" = p.id AND b.code LIKE ${`%${escapeLike(digits)}`}))
+      ${soldAtSql(locationId)}
     ORDER BY ${availableFirstSql(locationId)}, p.name ASC
     LIMIT ${MAX_RESULTS}`;
 }

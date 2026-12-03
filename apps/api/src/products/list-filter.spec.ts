@@ -17,7 +17,7 @@ function routes(role: string) {
       { productId: 'p-high', riskLevel: 'HIGH' },
     ]),
   };
-  const controller = new ProductsController(service as any, {} as any, {} as any, {} as any, aging as any, {} as any);
+  const controller = new ProductsController(service as any, {} as any, {} as any, {} as any, aging as any, {} as any, {} as any, {} as any);
   const centro = { locationId: 'centro', role, isActive: true };
   const req = { currentLocation: centro, accessibleLocations: [centro] } as any; // fixture: only the fields the controller reads
   const list = (filter?: string, search = '') => controller.getProducts('centro', '1', '50', search, '', req, filter);

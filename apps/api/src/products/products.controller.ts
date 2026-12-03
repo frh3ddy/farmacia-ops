@@ -3,6 +3,7 @@ import {
   Get,
   Post,
   Patch,
+  Put,
   Body,
   Param,
   Query,
@@ -19,6 +20,8 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
 import type { MulterOptions } from '@nestjs/platform-express/multer/interfaces/multer-options.interface';
 import { ProductArchiveService } from './product-archive';
+import { ProductMergeService } from './product-merge';
+import { ProductBarcodeService, type BarcodeInput } from './product-barcodes';
 import { ProductsService, CreateProductInput, UpdatePriceInput, withoutCosts, PRODUCT_LIST_FILTERS, ProductListFilter } from './products.service';
 import { InventoryAgingService } from '../inventory-aging/inventory-aging.service';
 import { CatalogSearchService } from './catalog-search.service';
@@ -38,6 +41,17 @@ interface UpdateProductDto {
   gtin?: string;
   /** Drop a medication's manual name and name it from its ingredients again. */
   useGeneratedName?: true;
+  /** Marca: by id, or by name (found or created) when there's no id yet. */
+  labId?: string;
+  labName?: string;
+  /** Medida, estéril, piezas — non-medication product info (#21). */
+  size?: string;
+  isSterile?: boolean;
+  pieces?: number;
+  /** Build `name` from baseName + nameParts instead of editing it directly (#21, not for medications). */
+  nameMode?: 'WHOLE' | 'PARTS';
+  baseName?: string;
+  nameParts?: string[];
 }
 
 interface UpdatePriceDto {
@@ -70,6 +84,8 @@ export class ProductsController {
     private readonly referenceDataService: ReferenceDataService,
     private readonly inventoryAgingService: InventoryAgingService,
     private readonly productArchiveService: ProductArchiveService,
+    private readonly productBarcodeService: ProductBarcodeService,
+    private readonly productMergeService: ProductMergeService,
   ) {}
 
   /**
@@ -225,6 +241,17 @@ export class ProductsController {
       orderBy: { name: 'asc' },
     });
     return { success: true, categories };
+  }
+
+  /**
+   * Create a category, or a subcategory with `parentId`.
+   * POST /products/categories  { name, parentId? }
+   * Roles: OWNER
+   */
+  @Post('categories')
+  @Roles('OWNER')
+  async createCategory(@Body() body: { name?: string; parentId?: string }) {
+    return { success: true, data: { category: await this.productsService.createCategory(body) } };
   }
 
   /**
@@ -465,6 +492,52 @@ export class ProductsController {
     const targetLocationId = locationId || req.currentLocation?.locationId;
     const result = await this.productsService.getProduct(id, targetLocationId);
     return isCashierAt(req, targetLocationId) ? { ...result, data: withoutCosts(result.data) } : result;
+  }
+
+  /**
+   * A product's barcodes: main (Square's upc), extra and retired, each with its date.
+   * GET /products/:id/barcodes
+   * Roles: OWNER, MANAGER
+   */
+  @Get(':id/barcodes')
+  @Roles('OWNER', 'MANAGER')
+  async getBarcodes(@Param('id') id: string) {
+    return { success: true, data: await this.productBarcodeService.getBarcodes(id) };
+  }
+
+  /**
+   * Replace a product's barcodes. A new main code goes to Square first.
+   * PUT /products/:id/barcodes  { main: string | null, extra: string[], retired: string[] }
+   * Roles: OWNER
+   */
+  @Put(':id/barcodes')
+  @Roles('OWNER')
+  async setBarcodes(@Param('id') id: string, @Body() body: BarcodeInput) {
+    return { success: true, data: await this.productBarcodeService.setBarcodes(id, body) };
+  }
+
+  /**
+   * What merging this product into `into` would move, changing nothing.
+   * GET /products/:id/merge-preview?into=<keptId>
+   * Roles: OWNER
+   */
+  @Get(':id/merge-preview')
+  @Roles('OWNER')
+  async mergePreview(@Param('id') id: string, @Query('into') into: string) {
+    return { success: true, data: await this.productMergeService.preview(id, into ?? '') };
+  }
+
+  /**
+   * Merge this product into `intoProductId` (#21): its stock and history move over,
+   * it is archived. No undo. Square first: when it refuses, nothing changes (502).
+   * POST /products/:id/merge  { intoProductId }
+   * Roles: OWNER
+   */
+  @Post(':id/merge')
+  @Roles('OWNER')
+  async mergeProduct(@Param('id') id: string, @Body() body: { intoProductId?: string }) {
+    if (typeof body?.intoProductId !== 'string' || !body.intoProductId) throw new BadRequestException('Falta intoProductId');
+    return { success: true, data: await this.productMergeService.merge(id, body.intoProductId) };
   }
 
   /**

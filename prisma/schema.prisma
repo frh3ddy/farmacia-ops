@@ -200,6 +200,7 @@ model Product {
   name                 String
   sku                  String?             @unique
   gtin                 String? // the box barcode: Square variation `upc`; not unique, Square allows duplicates
+  gtinSince            DateTime? // when `gtin` became the main code; null = since the product was created
   categoryId           String?
   isDiscontinued       Boolean             @default(false)
   // Transaction that last changed what the product list shows of it; set by triggers (product_change_stamp migration). Unsupported so the client never returns it.
@@ -228,6 +229,20 @@ model Product {
   requiresPrescription   Boolean         @default(false)
   isControlled           Boolean         @default(false) // controlled/restricted substance
   searchAliases          String[]        @default([]) // extra search synonyms/misspellings
+
+  // Product info (#21 Editar producto), non-medication products only — marca
+  // reuses labId/laboratory above. A medication's own fields (principio
+  // activo, forma, presentación) stay as created; see derived naming below.
+  size      String? // medida, e.g. "10x10 cm"
+  isSterile Boolean? // estéril
+  pieces    Int? // piezas, e.g. the 10 in "c/10"
+
+  // Name built from parts (#21), an alternative to editing `name` directly —
+  // not for medications, which keep useGeneratedName. `name` is always the
+  // resolved value: Square and the ticket only ever see the whole built name.
+  nameMode  NameMode @default(WHOLE)
+  baseName  String? // e.g. "Gasa" when nameMode is PARTS
+  nameParts String[] @default([]) // chosen subset of brand/size/sterile/pieces to include in `name`
 
   // Derived naming/presentación inputs — medicamento only. `name`/`presentation`
   // above are the resolved display values (manual override, else derived from
@@ -269,6 +284,7 @@ model Product {
   storeStatuses        ProductStoreStatus[]       @relation("ProductStoreStatus")
   replacingStatuses    ProductStoreStatus[]       @relation("ProductStoreStatusReplacedBy")
   stockDays            StockDay[]
+  barcodes             ProductBarcode[]
   stockStats           ProductStockStats[]
   suggestionDismissals PauseSuggestionDismissal[]
 
@@ -278,6 +294,32 @@ model Product {
   @@index([equivalenceGroupId])
   @@index([changeXid, id])
   @@index([gtin])
+}
+
+enum BarcodeKind {
+  EXTRA // also on the box (another size of the same pack, a supplier's code)
+  RETIRED // the old box: no longer arrives, still scans what's left on the shelf
+}
+
+/// A product's other barcodes (#21). The main code stays in Product.gtin (Square's upc);
+/// these are app only. A code may also be on another product, as Square allows.
+model ProductBarcode {
+  id        String      @id @default(uuid())
+  productId String
+  code      String
+  kind      BarcodeKind
+  createdAt DateTime    @default(now()) // "desde": on this product since
+  retiredAt DateTime?
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, code])
+  @@index([code])
+}
+
+enum NameMode {
+  WHOLE // `name` is edited directly (or, for a medication, generated — useGeneratedName)
+  PARTS // `name` is built from baseName + the chosen nameParts
 }
 
 enum MedicationType {

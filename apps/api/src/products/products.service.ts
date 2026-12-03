@@ -168,6 +168,22 @@ function assertWordList(value: unknown, label: string): asserts value is string[
     throw new BadRequestException(`${label} deben ser una lista de palabras`);
   }
 }
+
+/** The product-info chips Editar producto can fold into a PARTS name (#21). */
+const NAME_PARTS = ['brand', 'size', 'sterile', 'pieces'] as const;
+
+/** baseName + the chosen parts, in display order; a part with no value is left out. */
+function buildPartsName(baseName: string, parts: string[], values: { brand: string | null; size: string | null; isSterile: boolean | null; pieces: number | null }): string {
+  return [
+    baseName,
+    parts.includes('brand') && values.brand,
+    parts.includes('size') && values.size,
+    parts.includes('sterile') && values.isSterile && 'Estéril',
+    parts.includes('pieces') && values.pieces && `c/${values.pieces}`,
+  ]
+    .filter((part): part is string => typeof part === 'string')
+    .join(' ');
+}
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** The stock and margin chips over the product list (expiring and at-risk come from aging). */
@@ -1320,10 +1336,27 @@ export class ProductsService {
    */
   async updateProduct(
     productId: string,
-    input: { name?: string; description?: string; categoryId?: string; sku?: string; gtin?: string; useGeneratedName?: true },
+    input: {
+      name?: string;
+      description?: string;
+      categoryId?: string;
+      sku?: string;
+      gtin?: string;
+      useGeneratedName?: true;
+      labId?: string;
+      labName?: string;
+      size?: string;
+      isSterile?: boolean;
+      pieces?: number;
+      nameMode?: 'WHOLE' | 'PARTS';
+      baseName?: string;
+      nameParts?: string[];
+    },
   ): Promise<{ product: Product; squareSynced: boolean }> {
     const isText = (value: unknown) => typeof value === 'string';
-    // assertFieldTypes lets null through; here null is not "clear" (that is ''), so it is refused.
+    const isBoolean = (value: unknown) => typeof value === 'boolean';
+    // assertFieldTypes lets null through; here null is not "clear" (that is ''), so it is
+    // refused — isSterile has no clear path, so a null there is refused the same way.
     if (Object.values(input).some((value) => value === null)) {
       throw new BadRequestException("Un campo vacío se manda como ''; null no es válido");
     }
@@ -1333,20 +1366,45 @@ export class ProductsService {
       [input.categoryId, isText, 'La categoría debe ser texto'],
       [input.sku, isText, 'El SKU debe ser texto'],
       [input.gtin, (v) => typeof v === 'string' && (!v.trim() || /^(\d{8}|\d{12,14})$/.test(v.trim())), 'El código de barras debe tener 8, 12, 13 o 14 dígitos'],
+      [input.labId, isText, 'El laboratorio debe ser texto'],
+      [input.labName, isText, 'El laboratorio debe ser texto'],
+      [input.size, isText, 'La medida debe ser texto'],
+      [input.isSterile, isBoolean, 'Estéril debe ser verdadero o falso'],
+      [input.pieces, (v) => isWholeNumber(v) && (v as number) > 0, 'Las piezas deben ser un número entero mayor que cero'],
+      [input.nameMode, (v) => v === 'WHOLE' || v === 'PARTS', 'nameMode debe ser WHOLE o PARTS'],
+      [input.baseName, isText, 'El nombre base debe ser texto'],
     ]);
+    if (input.nameParts !== undefined) {
+      assertWordList(input.nameParts, 'nameParts');
+      const bad = input.nameParts.find((p) => !(NAME_PARTS as readonly string[]).includes(p));
+      if (bad) throw new BadRequestException(`nameParts inválido: ${bad}`);
+    }
     if (input.useGeneratedName !== undefined && input.useGeneratedName !== true) {
       throw new BadRequestException('useGeneratedName solo puede ser true');
     }
     if (input.useGeneratedName && input.name !== undefined) {
       throw new BadRequestException('Manda el nombre o usa el nombre generado, no ambos');
     }
-    const sent = (['name', 'description', 'categoryId', 'sku', 'gtin', 'useGeneratedName'] as const).filter((key) => input[key] !== undefined);
+    const sent = (
+      ['name', 'description', 'categoryId', 'sku', 'gtin', 'useGeneratedName', 'labId', 'labName', 'size', 'isSterile', 'pieces', 'nameMode', 'baseName', 'nameParts'] as const
+    ).filter((key) => input[key] !== undefined);
     if (sent.length === 0) throw new BadRequestException('No hay nada que cambiar');
     let name = input.name?.trim();
     if (name === '') throw new BadRequestException('El nombre no puede estar vacío');
 
-    const product = await this.prisma.product.findUnique({ where: { id: productId }, include: { catalogMappings: true } });
+    const product = await this.prisma.product.findUnique({ where: { id: productId }, include: { catalogMappings: true, laboratory: true } });
     if (!product) throw new NotFoundException('Producto no encontrado');
+
+    // Checked against the EFFECTIVE mode (a stored PARTS product with no nameMode in
+    // this request is still PARTS), so a bare rename never silently gets overwritten
+    // by the built name below.
+    const nameMode = input.nameMode ?? product.nameMode;
+    if (nameMode === 'PARTS' && (input.name !== undefined || input.useGeneratedName)) {
+      throw new BadRequestException('En modo de partes el nombre se construye solo; no mandes name ni useGeneratedName');
+    }
+    if (nameMode === 'PARTS' && product.medicationDefinitionId) {
+      throw new BadRequestException('Los medicamentos no usan nombre por partes');
+    }
 
     // The generated name only; a manual presentación is a separate choice and stays.
     if (input.useGeneratedName) {
@@ -1361,9 +1419,34 @@ export class ProductsService {
     const sku = blankToNull(input.sku);
     const gtin = input.gtin === undefined ? undefined : input.gtin.trim().replace(/^0(\d{13})$/, '$1') || null;
     const categoryId = blankToNull(input.categoryId);
+    const size = blankToNull(input.size);
+    const baseNameInput = blankToNull(input.baseName);
 
     if (categoryId && !(await this.prisma.category.findUnique({ where: { id: categoryId } }))) {
       throw new BadRequestException('La categoría no existe');
+    }
+
+    // Marca: by id (must exist), or found-or-created by name; '' on either clears it.
+    let labId: string | null | undefined;
+    let brandName: string | null = product.laboratory?.name ?? null;
+    if (input.labId !== undefined) {
+      labId = blankToNull(input.labId);
+      if (labId) {
+        const lab = await this.prisma.laboratory.findUnique({ where: { id: labId } });
+        if (!lab) throw new BadRequestException('El laboratorio no existe');
+        brandName = lab.name;
+      } else brandName = null;
+    } else if (input.labName !== undefined) {
+      const trimmedLabName = input.labName.trim();
+      if (trimmedLabName) {
+        labId = await findOrCreateLaboratory(this.prisma, trimmedLabName);
+        // findOrCreateLaboratory matches case-insensitively; use the stored name
+        // ("Bayer"), not what was typed ("bayer"), so a PARTS build and Square agree with it.
+        brandName = (await this.prisma.laboratory.findUniqueOrThrow({ where: { id: labId } })).name;
+      } else {
+        labId = null;
+        brandName = null;
+      }
     }
     const skuTaken = async () => {
       const owner = sku ? await this.prisma.product.findUnique({ where: { sku } }) : null;
@@ -1378,6 +1461,18 @@ export class ProductsService {
     };
     const taken = await skuTaken();
     if (taken) throw taken;
+
+    // PARTS mode: the name is always the built one, never edited directly (checked above).
+    if (nameMode === 'PARTS') {
+      const effectiveBaseName = baseNameInput !== undefined ? baseNameInput : product.baseName;
+      if (!effectiveBaseName) throw new BadRequestException('Escribe el nombre base');
+      name = buildPartsName(effectiveBaseName, input.nameParts ?? product.nameParts, {
+        brand: brandName,
+        size: size !== undefined ? size : product.size,
+        isSterile: input.isSterile !== undefined ? input.isSterile : product.isSterile,
+        pieces: input.pieces !== undefined ? input.pieces : product.pieces,
+      });
+    }
 
     // Square gets only what changed. Yastás service items and unsynced products stay in the app.
     const toSquare: { name?: string; description?: string | null; sku?: string | null; upc?: string | null } = {};
@@ -1404,12 +1499,21 @@ export class ProductsService {
         where: { id: productId },
         data: {
           // A resent unchanged name is not pinned as the manual name.
-          ...(name !== undefined && name !== product.name && { name, ...(product.medicationDefinitionId && { manualName: name }) }),
+          // squareProductName is the list's copy of the Square item name, which this edit just set.
+          ...(name !== undefined && name !== product.name && { name, squareProductName: name, ...(product.medicationDefinitionId && { manualName: name }) }),
           ...(input.useGeneratedName && { manualName: null }),
           ...(description !== undefined && { squareDescription: description }),
           ...(categoryId !== undefined && { categoryId }),
           ...(sku !== undefined && { sku }),
           ...(gtin !== undefined && { gtin }),
+          ...(gtin !== undefined && gtin !== product.gtin && { gtinSince: new Date() }),
+          ...(labId !== undefined && { labId }),
+          ...(size !== undefined && { size }),
+          ...(input.isSterile !== undefined && { isSterile: input.isSterile }),
+          ...(input.pieces !== undefined && { pieces: input.pieces }),
+          ...(input.nameMode !== undefined && { nameMode: input.nameMode }),
+          ...(baseNameInput !== undefined && { baseName: baseNameInput }),
+          ...(input.nameParts !== undefined && { nameParts: input.nameParts }),
         },
       });
       return { product: updated, squareSynced };
@@ -1677,6 +1781,8 @@ export class ProductsService {
           }
         : true,
       looseLinks: looseLinkAt(locationId),
+      // Extra and retired codes, so the phone scans them offline too.
+      barcodes: { select: { code: true, kind: true }, orderBy: { createdAt: 'asc' as const } },
     };
 
     // Build a `where` clause for optional search
@@ -1692,7 +1798,7 @@ export class ProductsService {
       // EXACT mode: first try the SKU (case-insensitive) or the box's barcode
       // (digits, so a plain equals that can use its index)
       const exactWhere: Prisma.ProductWhereInput = {
-        OR: [{ sku: { equals: search, mode: 'insensitive' } }, { gtin: search }],
+        OR: [{ sku: { equals: search, mode: 'insensitive' } }, { gtin: search }, { barcodes: { some: { code: search } } }],
       };
 
       const exactCount = await this.prisma.product.count({ where: { AND: [exactWhere, listed] } });
@@ -2038,6 +2144,7 @@ export class ProductsService {
       where: { id: productId },
       include: {
         category: true,
+        laboratory: true,
         catalogMappings: {
           orderBy: { createdAt: 'desc' },
           include: {
@@ -2197,6 +2304,21 @@ export class ProductsService {
   }
 
   /** Set (replace) a category's symptom search keywords. */
+  /** A new category, or a subcategory under `parentId` (#21 "+ Nueva categoría"). Names compare without accents or case. */
+  async createCategory(input: { name?: unknown; parentId?: unknown }) {
+    const name = typeof input?.name === 'string' ? input.name.trim() : '';
+    if (!name) throw new BadRequestException('Escribe el nombre de la categoría');
+    const parentId = typeof input.parentId === 'string' && input.parentId ? input.parentId : null;
+    if (parentId && !(await this.prisma.category.findUnique({ where: { id: parentId } }))) {
+      throw new NotFoundException('Categoría no encontrada');
+    }
+    const plain = (text: string) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    const siblings = await this.prisma.category.findMany({ where: { parentId }, select: { name: true } });
+    if (siblings.some((c) => plain(c.name) === plain(name))) throw new ConflictException('Ya existe esa categoría');
+    // ponytail: checked, not locked; two owners adding the same name in one instant get two.
+    return this.prisma.category.create({ data: { name, parentId } });
+  }
+
   async setCategorySymptomKeywords(categoryId: string, symptomKeywords: string[]) {
     assertWordList(symptomKeywords, 'Los síntomas');
     const category = await this.prisma.category.findUnique({ where: { id: categoryId } });
