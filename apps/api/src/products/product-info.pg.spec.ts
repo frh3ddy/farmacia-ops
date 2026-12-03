@@ -81,6 +81,21 @@ describe('ProductsService.updateProduct — product info (Postgres)', () => {
     });
   });
 
+  test('marca by name matches an existing one case-insensitively, keeping its stored casing', async () => {
+    const { products } = productsWithSquare();
+    const existing = await prisma.laboratory.create({ data: { name: 'Bayer' } });
+    const product = await newProduct();
+
+    await products.updateProduct(product.id, { nameMode: 'PARTS', baseName: 'Gasa', labName: 'bayer', nameParts: ['brand'] });
+
+    assert({
+      given: 'labName "bayer" matching the existing laboratory "Bayer", used to build a PARTS name',
+      should: 'link the existing laboratory and build the name with its stored casing, not what was typed',
+      actual: [(await reload(product.id)).labId, (await reload(product.id)).name],
+      expected: [existing.id, 'Gasa Bayer'],
+    });
+  });
+
   test('clearing size and marca', async () => {
     const { products } = productsWithSquare();
     const lab = await prisma.laboratory.create({ data: { name: `Lab-${unique()}` } });
@@ -211,6 +226,27 @@ describe('ProductsService.updateProduct — name from parts (Postgres)', () => {
       should: 'save the given name, keeping baseName and nameParts stored for later',
       actual: [saved.name, saved.nameMode, saved.baseName, saved.nameParts],
       expected: ['Gasa estéril especial', 'WHOLE', 'Gasa', ['pieces']],
+    });
+  });
+
+  test('a bare rename on an already-PARTS product', async () => {
+    const { products } = productsWithSquare();
+    const product = await newProduct();
+    await products.updateProduct(product.id, { nameMode: 'PARTS', baseName: 'Gasa', pieces: 10, nameParts: ['pieces'] });
+
+    assert({
+      given: 'a product already in PARTS mode, renamed directly or asked to use the generated name, with no nameMode in the request',
+      should: 'refuse both the same as sending nameMode: PARTS explicitly, and leave the built name as it was',
+      actual: [
+        await outcome(products.updateProduct(product.id, { name: 'Gasa especial' })),
+        await outcome(products.updateProduct(product.id, { useGeneratedName: true })),
+        (await reload(product.id)).name,
+      ],
+      expected: [
+        [400, 'En modo de partes el nombre se construye solo; no mandes name ni useGeneratedName'],
+        [400, 'En modo de partes el nombre se construye solo; no mandes name ni useGeneratedName'],
+        'Gasa c/10',
+      ],
     });
   });
 
