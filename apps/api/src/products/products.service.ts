@@ -1385,9 +1385,6 @@ export class ProductsService {
     if (input.useGeneratedName && input.name !== undefined) {
       throw new BadRequestException('Manda el nombre o usa el nombre generado, no ambos');
     }
-    if (input.nameMode === 'PARTS' && (input.name !== undefined || input.useGeneratedName)) {
-      throw new BadRequestException('En modo de partes el nombre se construye solo; no mandes name ni useGeneratedName');
-    }
     const sent = (
       ['name', 'description', 'categoryId', 'sku', 'gtin', 'useGeneratedName', 'labId', 'labName', 'size', 'isSterile', 'pieces', 'nameMode', 'baseName', 'nameParts'] as const
     ).filter((key) => input[key] !== undefined);
@@ -1398,7 +1395,13 @@ export class ProductsService {
     const product = await this.prisma.product.findUnique({ where: { id: productId }, include: { catalogMappings: true, laboratory: true } });
     if (!product) throw new NotFoundException('Producto no encontrado');
 
+    // Checked against the EFFECTIVE mode (a stored PARTS product with no nameMode in
+    // this request is still PARTS), so a bare rename never silently gets overwritten
+    // by the built name below.
     const nameMode = input.nameMode ?? product.nameMode;
+    if (nameMode === 'PARTS' && (input.name !== undefined || input.useGeneratedName)) {
+      throw new BadRequestException('En modo de partes el nombre se construye solo; no mandes name ni useGeneratedName');
+    }
     if (nameMode === 'PARTS' && product.medicationDefinitionId) {
       throw new BadRequestException('Los medicamentos no usan nombre por partes');
     }
@@ -1435,8 +1438,15 @@ export class ProductsService {
       } else brandName = null;
     } else if (input.labName !== undefined) {
       const trimmedLabName = input.labName.trim();
-      labId = trimmedLabName ? await findOrCreateLaboratory(this.prisma, trimmedLabName) : null;
-      brandName = trimmedLabName || null;
+      if (trimmedLabName) {
+        labId = await findOrCreateLaboratory(this.prisma, trimmedLabName);
+        // findOrCreateLaboratory matches case-insensitively; use the stored name
+        // ("Bayer"), not what was typed ("bayer"), so a PARTS build and Square agree with it.
+        brandName = (await this.prisma.laboratory.findUniqueOrThrow({ where: { id: labId } })).name;
+      } else {
+        labId = null;
+        brandName = null;
+      }
     }
     const skuTaken = async () => {
       const owner = sku ? await this.prisma.product.findUnique({ where: { sku } }) : null;
