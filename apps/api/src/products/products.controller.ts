@@ -41,6 +41,17 @@ interface UpdateProductDto {
   gtin?: string;
   /** Drop a medication's manual name and name it from its ingredients again. */
   useGeneratedName?: true;
+  /** Marca: by id, or by name (found or created) when there's no id yet. */
+  labId?: string;
+  labName?: string;
+  /** Medida, estéril, piezas — non-medication product info (#21). */
+  size?: string;
+  isSterile?: boolean;
+  pieces?: number;
+  /** Build `name` from baseName + nameParts instead of editing it directly (#21, not for medications). */
+  nameMode?: 'WHOLE' | 'PARTS';
+  baseName?: string;
+  nameParts?: string[];
 }
 
 interface UpdatePriceDto {

@@ -230,6 +230,20 @@ model Product {
   isControlled           Boolean         @default(false) // controlled/restricted substance
   searchAliases          String[]        @default([]) // extra search synonyms/misspellings
 
+  // Product info (#21 Editar producto), non-medication products only — marca
+  // reuses labId/laboratory above. A medication's own fields (principio
+  // activo, forma, presentación) stay as created; see derived naming below.
+  size      String? // medida, e.g. "10x10 cm"
+  isSterile Boolean? // estéril
+  pieces    Int? // piezas, e.g. the 10 in "c/10"
+
+  // Name built from parts (#21), an alternative to editing `name` directly —
+  // not for medications, which keep useGeneratedName. `name` is always the
+  // resolved value: Square and the ticket only ever see the whole built name.
+  nameMode  NameMode @default(WHOLE)
+  baseName  String? // e.g. "Gasa" when nameMode is PARTS
+  nameParts String[] @default([]) // chosen subset of brand/size/sterile/pieces to include in `name`
+
   // Derived naming/presentación inputs — medicamento only. `name`/`presentation`
   // above are the resolved display values (manual override, else derived from
   // these + the MedicationDefinition's ingredients); see derived-naming.ts.
@@ -301,6 +315,11 @@ model ProductBarcode {
 
   @@unique([productId, code])
   @@index([code])
+}
+
+enum NameMode {
+  WHOLE // `name` is edited directly (or, for a medication, generated — useGeneratedName)
+  PARTS // `name` is built from baseName + the chosen nameParts
 }
 
 enum MedicationType {
