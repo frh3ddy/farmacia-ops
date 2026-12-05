@@ -42,7 +42,7 @@ export class ProductBarcodeService {
 
   /**
    * A code newly added to this product that another product already owns (as its main,
-   * extra or retired code, archived included) is refused with 409 BARCODE_TAKEN, so a
+   * extra or retired code or its SKU, archived included) is refused with 409 BARCODE_TAKEN, so a
    * typo or a wrong scan cannot quietly share a code. Codes the product already holds are
    * not checked, so a product that shares a code at rest (Square import, merge) still saves.
    */
@@ -50,12 +50,12 @@ export class ProductBarcodeService {
     const added = [...new Set(wanted)].filter((c) => c !== currentMain && !known.has(c));
     if (added.length === 0) return;
     const [asMain, asOther] = await Promise.all([
-      this.prisma.product.findMany({ where: { gtin: { in: added }, id: { not: productId } }, select: { id: true, name: true, gtin: true } }),
+      this.prisma.product.findMany({ where: { OR: [{ gtin: { in: added } }, { sku: { in: added, mode: 'insensitive' } }], id: { not: productId } }, select: { id: true, name: true, gtin: true, sku: true } }),
       this.prisma.productBarcode.findMany({ where: { code: { in: added }, productId: { not: productId } }, select: { code: true, product: { select: { id: true, name: true } } } }),
     ]);
     const owners = new Map<string, { id: string; name: string }>();
     for (const o of asOther) owners.set(o.code, o.product);
-    for (const o of asMain) owners.set(o.gtin!, { id: o.id, name: o.name });
+    for (const o of asMain) for (const c of added) if (c === o.gtin || c.toLowerCase() === o.sku?.toLowerCase()) owners.set(c, { id: o.id, name: o.name });
     const taken = added.find((c) => owners.has(c));
     if (!taken) return;
     const owner = owners.get(taken)!;
@@ -101,7 +101,7 @@ export class ProductBarcodeService {
       retiredAt: kind === 'RETIRED' ? ((known.get(code)?.kind === 'RETIRED' && known.get(code)?.retiredAt) || new Date()) : null,
     }));
 
-    if (!input.allowDuplicate) await this.refuseCodesOfOtherProducts(productId, product.gtin, known, [...(main ? [main] : []), ...rows.map((r) => r.code)]);
+    if (input.allowDuplicate !== true) await this.refuseCodesOfOtherProducts(productId, product.gtin, known, [...(main ? [main] : []), ...rows.map((r) => r.code)]);
 
     // Square first (Editar producto's path: upc on the live item, 502 and nothing saved if refused).
     if (main !== product.gtin) await this.products.updateProduct(productId, { gtin: main ?? '' });
