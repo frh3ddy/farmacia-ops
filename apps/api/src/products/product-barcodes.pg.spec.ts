@@ -274,6 +274,22 @@ describe('ProductBarcodeService: a code another product owns (Postgres)', () => 
     });
   });
 
+  test('a product whose SKU is the scanned code owns it too', async () => {
+    const { barcodes } = barcodesWithSquare();
+    const mine = await newProduct();
+    const owner = await newProduct({ gtin: null, sku: code() });
+
+    const r = await refusal(barcodes.setBarcodes(mine.id, { main: mine.gtin, extra: [owner.sku!], retired: [] }));
+    const loose = await refusal(barcodes.setBarcodes(mine.id, { main: mine.gtin, extra: [code()], retired: [], allowDuplicate: 'false' as any }));
+
+    assert({
+      given: "a code that is another product's SKU (exact search finds it), and allowDuplicate sent as the string 'false'",
+      should: 'refuse the SKU owner; only the boolean true overrides',
+      actual: [(r as any)[0], (r as any)[1]?.productId, loose],
+      expected: [409, owner.id, 'done'],
+    });
+  });
+
   test('only the codes added in this PUT are checked', async () => {
     const { barcodes } = barcodesWithSquare();
     const mine = await newProduct();
