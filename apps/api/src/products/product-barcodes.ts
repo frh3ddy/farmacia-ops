@@ -1,11 +1,11 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import type { BarcodeKind } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { ProductsService } from './products.service';
 
 type Dated = { code: string; since: Date };
 export type BarcodeSet = { main: Dated | null; extra: (Dated & { retiredAt: null })[]; retired: (Dated & { retiredAt: Date })[] };
-export type BarcodeInput = { main: string | null; extra: string[]; retired: string[] };
+export type BarcodeInput = { main: string | null; extra: string[]; retired: string[]; allowDuplicate?: boolean };
 
 /** 8, 12, 13 or 14 digits; a 0 before 13 digits is the same GTIN, saved as the 13 the register scans. */
 function normalize(raw: string): string {
@@ -40,6 +40,34 @@ export class ProductBarcodeService {
     };
   }
 
+  /**
+   * A code newly added to this product that another product already owns (as its main,
+   * extra or retired code or its SKU, archived included) is refused with 409 BARCODE_TAKEN, so a
+   * typo or a wrong scan cannot quietly share a code. Codes the product already holds are
+   * not checked, so a product that shares a code at rest (Square import, merge) still saves.
+   */
+  private async refuseCodesOfOtherProducts(productId: string, currentMain: string | null, known: Map<string, unknown>, wanted: string[]) {
+    const added = [...new Set(wanted)].filter((c) => c !== currentMain && !known.has(c));
+    if (added.length === 0) return;
+    const [asMain, asOther] = await Promise.all([
+      this.prisma.product.findMany({ where: { OR: [{ gtin: { in: added } }, { sku: { in: added, mode: 'insensitive' } }], id: { not: productId } }, select: { id: true, name: true, gtin: true, sku: true } }),
+      this.prisma.productBarcode.findMany({ where: { code: { in: added }, productId: { not: productId } }, select: { code: true, product: { select: { id: true, name: true } } } }),
+    ]);
+    const owners = new Map<string, { id: string; name: string }>();
+    for (const o of asOther) owners.set(o.code, o.product);
+    for (const o of asMain) for (const c of added) if (c === o.gtin || c.toLowerCase() === o.sku?.toLowerCase()) owners.set(c, { id: o.id, name: o.name });
+    const taken = added.find((c) => owners.has(c));
+    if (!taken) return;
+    const owner = owners.get(taken)!;
+    throw new ConflictException({
+      success: false,
+      code: 'BARCODE_TAKEN',
+      message: `El código ${taken} ya es de otro producto: ${owner.name}`,
+      productId: owner.id,
+      productName: owner.name,
+    });
+  }
+
   /** Replaces the whole set. A new main code goes to Square first; nothing changes if Square refuses. */
   async setBarcodes(productId: string, input: BarcodeInput): Promise<BarcodeSet> {
     const isCodes = (v: unknown) => Array.isArray(v) && v.every((c) => typeof c === 'string');
@@ -72,6 +100,8 @@ export class ProductBarcodeService {
       createdAt: addedAt(code),
       retiredAt: kind === 'RETIRED' ? ((known.get(code)?.kind === 'RETIRED' && known.get(code)?.retiredAt) || new Date()) : null,
     }));
+
+    if (input.allowDuplicate !== true) await this.refuseCodesOfOtherProducts(productId, product.gtin, known, [...(main ? [main] : []), ...rows.map((r) => r.code)]);
 
     // Square first (Editar producto's path: upc on the live item, 502 and nothing saved if refused).
     if (main !== product.gtin) await this.products.updateProduct(productId, { gtin: main ?? '' });
