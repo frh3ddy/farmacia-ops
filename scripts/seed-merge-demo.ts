@@ -104,7 +104,7 @@ async function resetDemo(db: Db) {
   // Same for stock history: a real product merged in brings receivings/adjustments the seed never wrote.
   const foreignHistory =
     (await db.inventoryReceiving.count({ where: { productId: { in: ids }, OR: [{ invoiceNumber: null }, { invoiceNumber: { not: 'DEMO-F-0001' } }] } })) +
-    (await db.inventoryAdjustment.count({ where: { productId: { in: ids }, NOT: { reason: 'Producto dañado (demo)' } } }));
+    (await db.inventoryAdjustment.count({ where: { productId: { in: ids }, OR: [{ reason: null }, { reason: { not: 'Producto dañado (demo)' } }] } }));
   if (foreignHistory > 0) throw new Error(`${foreignHistory} receivings/adjustments of the demo products are not demo rows (a real product was merged in). Not resetting.`);
   const transfers = await db.transfer.findMany({ where: { productId: { in: ids } }, select: { id: true } });
   const transferIds = transfers.map((t) => t.id);
