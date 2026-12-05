@@ -279,14 +279,28 @@ describe('ProductBarcodeService: a code another product owns (Postgres)', () => 
     const mine = await newProduct();
     const owner = await newProduct({ gtin: null, sku: code() });
 
-    const r = await refusal(barcodes.setBarcodes(mine.id, { main: mine.gtin, extra: [owner.sku!], retired: [] }));
-    const loose = await refusal(barcodes.setBarcodes(mine.id, { main: mine.gtin, extra: [code()], retired: [], allowDuplicate: 'false' as any }));
+    const r = (await refusal(barcodes.setBarcodes(mine.id, { main: mine.gtin, extra: [owner.sku!], retired: [] }))) as any;
 
     assert({
-      given: "a code that is another product's SKU (exact search finds it), and allowDuplicate sent as the string 'false'",
-      should: 'refuse the SKU owner; only the boolean true overrides',
-      actual: [(r as any)[0], (r as any)[1]?.productId, loose],
-      expected: [409, owner.id, 'done'],
+      given: "a code that is another product's SKU (exact search finds it)",
+      should: 'refuse it, naming the SKU owner',
+      actual: [r[0], r[1]?.productId, r[1]?.productName],
+      expected: [409, owner.id, owner.name],
+    });
+  });
+
+  test('only the boolean true overrides allowDuplicate', async () => {
+    const { barcodes } = barcodesWithSquare();
+    const mine = await newProduct();
+    const owner = await newProduct();
+
+    const r = (await refusal(barcodes.setBarcodes(mine.id, { main: mine.gtin, extra: [owner.gtin!], retired: [], allowDuplicate: 'false' as any }))) as any;
+
+    assert({
+      given: "a code another product owns, sent with allowDuplicate as the string 'false'",
+      should: 'still refuse it',
+      actual: [r[0], r[1]?.productId],
+      expected: [409, owner.id],
     });
   });
 
