@@ -43,6 +43,13 @@ function requireLocalDatabaseUrl(): URL {
   if (url.protocol !== 'postgres:' && url.protocol !== 'postgresql:') {
     return fail(`DATABASE_URL is ${url.protocol}, not postgres. Refusing to seed.`);
   }
+  // pg lets ?host= / ?port= / ?hostaddr= override the URL's host, so none of them may appear.
+  for (const k of ['host', 'hostaddr', 'port', 'service']) {
+    if (url.searchParams.has(k)) return fail(`DATABASE_URL has a "${k}" query parameter. Refusing to seed.`);
+  }
+  if (url.pathname !== '/farmacia_db' || (url.port && url.port !== '5432')) {
+    return fail('DATABASE_URL must be the local farmacia_db on port 5432 (a tunnel to another database would look local).');
+  }
   const host = url.hostname.replace(/^\[(.*)\]$/, '$1').replace(/\.$/, '').toLowerCase();
   const local = ['localhost', '127.0.0.1', '::1', '0.0.0.0'];
   if (!local.includes(host)) {
@@ -91,6 +98,9 @@ async function resetDemo(db: Db) {
     select: { id: true },
   });
   const saleItemIds = saleItems.map((s) => s.id);
+  // A real product merged into a demo one would carry real sales here; never delete those.
+  const foreign = await db.saleItem.count({ where: { productId: { in: ids }, saleId: { notIn: saleIds } } });
+  if (foreign > 0) throw new Error(`${foreign} sale items of the demo products belong to non-demo sales (a real product was merged in). Not resetting.`);
   const transfers = await db.transfer.findMany({ where: { productId: { in: ids } }, select: { id: true } });
   const transferIds = transfers.map((t) => t.id);
   const returnItems = await db.saleReturnItem.findMany({
