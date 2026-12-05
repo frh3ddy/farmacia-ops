@@ -47,8 +47,8 @@ function requireLocalDatabaseUrl(): URL {
   for (const k of ['host', 'hostaddr', 'port', 'service']) {
     if (url.searchParams.has(k)) return fail(`DATABASE_URL has a "${k}" query parameter. Refusing to seed.`);
   }
-  if (url.pathname !== '/farmacia_db' || (url.port && url.port !== '5432')) {
-    return fail('DATABASE_URL must be the local farmacia_db on port 5432 (a tunnel to another database would look local).');
+  if (url.pathname !== '/farmacia_db' || url.port !== '5432') {
+    return fail('DATABASE_URL must be the local farmacia_db on an explicit port 5432 (a tunnel to another database would look local).');
   }
   const host = url.hostname.replace(/^\[(.*)\]$/, '$1').replace(/\.$/, '').toLowerCase();
   const local = ['localhost', '127.0.0.1', '::1', '0.0.0.0'];
@@ -101,6 +101,11 @@ async function resetDemo(db: Db) {
   // A real product merged into a demo one would carry real sales here; never delete those.
   const foreign = await db.saleItem.count({ where: { productId: { in: ids }, saleId: { notIn: saleIds } } });
   if (foreign > 0) throw new Error(`${foreign} sale items of the demo products belong to non-demo sales (a real product was merged in). Not resetting.`);
+  // Same for stock history: a real product merged in brings receivings/adjustments the seed never wrote.
+  const foreignHistory =
+    (await db.inventoryReceiving.count({ where: { productId: { in: ids }, OR: [{ invoiceNumber: null }, { invoiceNumber: { not: 'DEMO-F-0001' } }] } })) +
+    (await db.inventoryAdjustment.count({ where: { productId: { in: ids }, NOT: { reason: 'Producto dañado (demo)' } } }));
+  if (foreignHistory > 0) throw new Error(`${foreignHistory} receivings/adjustments of the demo products are not demo rows (a real product was merged in). Not resetting.`);
   const transfers = await db.transfer.findMany({ where: { productId: { in: ids } }, select: { id: true } });
   const transferIds = transfers.map((t) => t.id);
   const returnItems = await db.saleReturnItem.findMany({
