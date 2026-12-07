@@ -86,20 +86,26 @@ export class ProductMedicationLinkService {
       const found = await this.substances(definitionId);
       presentation = derivePresentation(found.form, found.substances, product.quantity, product.primaryPackaging, product.secondaryPackaging, product.primaryContent);
     }
-    const updated = await this.prisma.product.update({
-      where: { id: productId },
+    // Guarded on "still unlinked": two links at once cannot both win.
+    const { count } = await this.prisma.product.updateMany({
+      where: { id: productId, medicationDefinitionId: null },
       data: { medicationDefinitionId: definitionId, presentation, ...(product.manualPresentation === null && product.presentation && { manualPresentation: product.presentation }) },
     });
+    if (count === 0) {
+      const now = await this.prisma.product.findUniqueOrThrow({ where: { id: productId }, select: { medicationDefinitionId: true } });
+      throw refuse('ALREADY_A_MEDICATION', 'Este producto ya es un medicamento', { definitionId: now.medicationDefinitionId });
+    }
+    const updated = await this.prisma.product.findUniqueOrThrow({ where: { id: productId } });
     return { product: updated, definitionId };
   }
 
-  /** Clears the link only: name, category, manual presentation stay, and the shared definition is never deleted. */
+  /** Clears the link and the medication-only flags (receta, controlado); name, category, presentation stay, and the shared definition is never deleted. */
   async unlink(productId: string) {
     const product = await this.prisma.product.findUnique({ where: { id: productId } });
     if (!product) throw new NotFoundException('Producto no encontrado');
     if (product.isDiscontinued) throw refuse('PRODUCT_ARCHIVED', 'Un producto archivado no se edita');
     if (!product.medicationDefinitionId) throw refuse('NOT_A_MEDICATION', 'Este producto no es un medicamento');
-    const updated = await this.prisma.product.update({ where: { id: productId }, data: { medicationDefinitionId: null } });
+    const updated = await this.prisma.product.update({ where: { id: productId }, data: { medicationDefinitionId: null, requiresPrescription: false, isControlled: false } });
     return { product: updated };
   }
 

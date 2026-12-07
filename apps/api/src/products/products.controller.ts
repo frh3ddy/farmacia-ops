@@ -599,8 +599,8 @@ export class ProductsController {
   }
 
   /**
-   * Undo the link: clears medicationDefinitionId only. Name, category and presentación stay,
-   * and the shared definition is never deleted.
+   * Undo the link: clears medicationDefinitionId and the receta/controlado flags. Name, category and
+   * presentación stay, and the shared definition is never deleted.
    * DELETE /products/:id/medication
    * Roles: OWNER. 400 NOT_A_MEDICATION (not linked) | PRODUCT_ARCHIVED.
    */
