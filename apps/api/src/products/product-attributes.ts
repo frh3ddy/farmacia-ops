@@ -54,6 +54,7 @@ export class ProductAttributeService {
   }
 
   async getTemplate(categoryId: string): Promise<{ keys: string[] }> {
+    if (!(await this.prisma.category.findUnique({ where: { id: categoryId } }))) throw new NotFoundException('Categoría no encontrada');
     const rows = await this.prisma.categoryAttributeKey.findMany({ where: { categoryId }, orderBy: { position: 'asc' } });
     return { keys: rows.map((r) => r.key) };
   }
