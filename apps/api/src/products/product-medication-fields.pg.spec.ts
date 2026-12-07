@@ -89,18 +89,42 @@ describe('ProductsService.updateProduct — medication fields (Postgres)', () =>
     });
   });
 
-  test('wrong types are refused', async () => {
+  test('wrong types are refused on a real medication, and nothing is saved', async () => {
     const { product } = await medication();
     const results = [];
     for (const body of [{ requiresPrescription: 'yes' }, { isControlled: 1 }, { presentation: 5 }]) {
       results.push(await failure(service().updateProduct(product.id, body as any)));
     }
+    const saved = await reload(product.id);
 
     assert({
-      given: 'a string for receta, a number for controlado and a number for presentation',
-      should: 'answer 400 for each',
-      actual: results.map((r) => (Array.isArray(r) ? r[0] : r)),
-      expected: [400, 400, 400],
+      given: 'a string for receta, a number for controlado and a number for presentation, on a medication',
+      should: 'answer 400 with the field message each time and keep the stored values',
+      actual: [results, saved.requiresPrescription, saved.isControlled, saved.presentation],
+      expected: [
+        [
+          [400, '"Requiere receta" debe ser sí o no'],
+          [400, '"Sustancia controlada" debe ser sí o no'],
+          [400, 'La presentación debe ser texto'],
+        ],
+        false,
+        false,
+        'Caja c/20 tabletas',
+      ],
+    });
+  });
+
+  test('the generated name and a presentation sent together leave each other alone', async () => {
+    const { product } = await medication({ manualName: 'Nombre a mano', name: 'Nombre a mano' });
+
+    await service().updateProduct(product.id, { useGeneratedName: true, presentation: 'Caja c/10 tabletas' });
+    const saved = await reload(product.id);
+
+    assert({
+      given: 'useGeneratedName together with a presentation',
+      should: 'drop the manual name only, and keep the new manual presentation',
+      actual: [saved.manualName, saved.manualPresentation, saved.presentation],
+      expected: [null, 'Caja c/10 tabletas', 'Caja c/10 tabletas'],
     });
   });
 });
