@@ -179,6 +179,14 @@ export class ProductMergeService {
     await tx.productBarcode.deleteMany({ where: from });
     await tx.productBarcode.createMany({ data: codes.map((c) => ({ ...c, ...to })) });
     await tx.catalogMapping.deleteMany({ where: from });
+    // Attributes: the kept product's win a clash (ignoring case); the rest follow, up to the 20 cap.
+    const keptAttributes = await tx.productAttribute.findMany({ where: to });
+    const have = new Set(keptAttributes.map((a) => a.key.toLowerCase()));
+    const moving = (await tx.productAttribute.findMany({ where: from, orderBy: { position: 'asc' } }))
+      .filter((a) => !have.has(a.key.toLowerCase()))
+      .slice(0, Math.max(0, 20 - keptAttributes.length));
+    await tx.productAttribute.deleteMany({ where: from });
+    await tx.productAttribute.createMany({ data: moving.map((a, i) => ({ ...to, key: a.key, value: a.value, position: keptAttributes.length + i })) });
     await tx.product.update({ where: { id: mergedId }, data: { isDiscontinued: true } });
 
     return { lots, adjustments, receivings, saleItems, transfers, countLines, barcodes: codes.length };

@@ -37,7 +37,7 @@ describe('ProductsService.setLooseProductLink (Postgres)', () => {
   test('the link route', async () => {
     const box = await newProduct();
     const loose = await newProduct();
-    const controller = new ProductsController(products, prisma, null as any, null as any, null as any, {} as any, {} as any, {} as any);
+    const controller = new ProductsController(products, prisma, null as any, null as any, null as any, {} as any, {} as any, {} as any, {} as any);
     const req = { currentLocation: { locationId: oriente, role: 'MANAGER' } } as any;
 
     const { data } = await controller.setLooseProductLink(box, { looseProductId: loose, quantity: 10 }, req);
@@ -246,7 +246,7 @@ describe('ProductsController.listLooseLinks (Postgres)', () => {
         { locationId: there, boxProductId: boxA, looseProductId: otherLoose },
       ],
     });
-    const controller = new ProductsController(products, prisma, null as any, null as any, null as any, {} as any, {} as any, {} as any);
+    const controller = new ProductsController(products, prisma, null as any, null as any, null as any, {} as any, {} as any, {} as any, {} as any);
     const req = { currentLocation: { locationId: here, role: 'MANAGER' } } as any;
 
     const { data } = await controller.listLooseLinks(req);
@@ -269,7 +269,7 @@ describe('ProductsController.listLooseLinks (Postgres)', () => {
     const loose = await newProduct();
     // Linking refuses this and nothing changes where a product is sold; only a hand edit gets here.
     await prisma.productLooseLink.create({ data: { locationId: here, boxProductId: box, looseProductId: loose } });
-    const controller = new ProductsController(products, prisma, null as any, null as any, null as any, {} as any, {} as any, {} as any);
+    const controller = new ProductsController(products, prisma, null as any, null as any, null as any, {} as any, {} as any, {} as any, {} as any);
     const req = { currentLocation: { locationId: here, role: 'MANAGER' } } as any;
 
     const { data } = await controller.listLooseLinks(req);

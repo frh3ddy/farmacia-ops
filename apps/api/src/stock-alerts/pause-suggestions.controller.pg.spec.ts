@@ -96,7 +96,7 @@ describe('PauseSuggestionsController', () => {
 describe('ProductsController.getProductCounts', () => {
   test('pause suggestions', async () => {
     const { locationId, as } = await storeWithSuggestions();
-    const controller = new ProductsController(new ProductsService(prisma), prisma, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
+    const controller = new ProductsController(new ProductsService(prisma), prisma, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
     const hasCount = async (role: string) => 'pauseSuggestions' in (await controller.getProductCounts(locationId, as(role))).data;
     assert({
       given: 'a store with suggestions, counted for each role',
