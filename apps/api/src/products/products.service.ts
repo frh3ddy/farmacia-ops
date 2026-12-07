@@ -2210,11 +2210,24 @@ export class ProductsService {
     );
     const averageCost = totalInventory > 0 ? totalCost / totalInventory : null;
     const { looseLinks, attributes, ...row } = product;
+    const found = product.medicationDefinitionId ? await this.medicationSubstances(product.medicationDefinitionId) : null;
 
     return {
       success: true,
       data: {
         ...row,
+        // Read-only view of the linked medication, and the name "Usar nombre generado" would save.
+        medicationDefinition: found
+          ? {
+              id: found.definition.id,
+              name: found.definition.name,
+              form: found.definition.form,
+              route: found.definition.route,
+              strength: found.definition.strength,
+              ingredients: found.substances.map(({ name, value, unit, order }) => ({ name, concentrationValue: value, concentrationUnit: unit, order })),
+            }
+          : null,
+        generatedName: found?.substances.length ? deriveName(found.substances, found.definition.form) : null,
         attributes: attributes.map(({ key, value }) => ({ key, value })),
         looseProductId: looseLinks[0]?.looseProductId ?? null,
         sellingPrice: mapping ? this.fromCents(Number(mapping.priceCents)) : null,
