@@ -32,7 +32,7 @@ describe('ProductAttributeService — attributes', () => {
   test('replace the whole list, in order, trimmed', async () => {
     const product = await newProduct();
 
-    await service.setAttributes(product.id, { attributes: [{ key: ' Color ', value: ' Azul ' }, { key: 'Talla', value: 'M' }] });
+    await service.setAttributes(product.id, { attributes: [{ key: ' Talla ', value: ' M ' }, { key: 'Color', value: 'Azul' }] });
     const first = await service.getAttributes(product.id);
     await service.setAttributes(product.id, { attributes: [{ key: 'Talla', value: 'L' }] });
 
@@ -40,7 +40,7 @@ describe('ProductAttributeService — attributes', () => {
       given: 'a list saved, then a shorter list saved over it',
       should: 'keep the order and trimmed text, and the second list replaces the first',
       actual: [first, await service.getAttributes(product.id)],
-      expected: [[{ key: 'Color', value: 'Azul' }, { key: 'Talla', value: 'M' }], [{ key: 'Talla', value: 'L' }]],
+      expected: [[{ key: 'Talla', value: 'M' }, { key: 'Color', value: 'Azul' }], [{ key: 'Talla', value: 'L' }]],
     });
   });
 
@@ -133,13 +133,14 @@ describe('ProductAttributeService — templates and suggestions', () => {
       await failure(service.setTemplate(category.id, { keys: Array.from({ length: 21 }, (_, i) => `k${i}`) })),
       await failure(service.setTemplate(category.id, { keys: [''] })),
       await failure(service.setTemplate('missing-id', { keys: [] })),
+      await failure(service.getTemplate('missing-id')),
     ];
 
     assert({
-      given: 'a repeated key, 21 keys, a blank key and an unknown category',
-      should: 'answer ATTRIBUTE_KEY_DUPLICATE, ATTRIBUTE_LIMIT, ATTRIBUTE_INVALID and 404',
+      given: 'a repeated key, 21 keys, a blank key, and an unknown category for PUT and for GET',
+      should: 'answer ATTRIBUTE_KEY_DUPLICATE, ATTRIBUTE_LIMIT, ATTRIBUTE_INVALID and 404 twice',
       actual: results.map((r) => (Array.isArray(r) ? [r[0], r[1]] : r)),
-      expected: [[400, 'ATTRIBUTE_KEY_DUPLICATE'], [400, 'ATTRIBUTE_LIMIT'], [400, 'ATTRIBUTE_INVALID'], [404, 'Categoría no encontrada']],
+      expected: [[400, 'ATTRIBUTE_KEY_DUPLICATE'], [400, 'ATTRIBUTE_LIMIT'], [400, 'ATTRIBUTE_INVALID'], [404, 'Categoría no encontrada'], [404, 'Categoría no encontrada']],
     });
   });
 
