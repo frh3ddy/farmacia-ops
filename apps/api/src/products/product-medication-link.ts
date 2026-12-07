@@ -1,0 +1,158 @@
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { AdministrationRoute, PharmaceuticalForm } from '@prisma/client';
+import { PrismaService } from '../prisma/prisma.service';
+import { deriveName, derivePresentation, type Substance } from './derived-naming';
+import { findOrCreateActiveIngredient, findOrCreateMedicationDefinition } from './medication-definition';
+
+type IngredientInput = { name?: string; activeIngredientId?: string; concentrationValue?: number; concentrationUnit?: string };
+export type DefinitionInput = { name?: string; form: PharmaceuticalForm; route: AdministrationRoute; strength: string; ingredients: IngredientInput[] };
+export type LinkInput = { definitionId?: string; definition?: DefinitionInput };
+
+const FORMS = Object.values(PharmaceuticalForm);
+const ROUTES = Object.values(AdministrationRoute);
+const MAX_INGREDIENTS = 10;
+
+const refuse = (code: string, message: string, extra: object = {}, Exception: typeof BadRequestException = BadRequestException) =>
+  new Exception({ success: false, code, message, ...extra });
+const invalid = (field: string, message: string) => refuse('DEFINITION_INVALID', message, { field });
+
+/**
+ * Links an existing product to a medication (#21, "Vincular a un medicamento") and
+ * back (unlink), and feeds the picker. The shared MedicationDefinition is found or
+ * created here and never edited or deleted; the product keeps its name and category.
+ */
+@Injectable()
+export class ProductMedicationLinkService {
+  constructor(private readonly prisma: PrismaService) {}
+
+  options() {
+    return { forms: FORMS as string[], routes: ROUTES as string[] };
+  }
+
+  async searchDefinitions(q: string) {
+    const term = (q ?? '').trim();
+    if (!term) return [];
+    const rows = await this.prisma.medicationDefinition.findMany({
+      where: {
+        OR: [
+          { name: { contains: term, mode: 'insensitive' } },
+          { ingredients: { some: { activeIngredient: { name: { contains: term, mode: 'insensitive' } } } } },
+        ],
+      },
+      include: { ingredients: { orderBy: { order: 'asc' }, include: { activeIngredient: true } } },
+      orderBy: { name: 'asc' },
+      take: 20,
+    });
+    return rows.map((d) => ({
+      id: d.id,
+      name: d.name,
+      form: d.form,
+      route: d.route,
+      strength: d.strength,
+      ingredients: d.ingredients.map((i) => ({
+        name: i.activeIngredient.name,
+        concentrationValue: i.concentrationValue === null ? null : Number(i.concentrationValue),
+        concentrationUnit: i.concentrationUnit,
+      })),
+    }));
+  }
+
+  /** Links a product to an existing definition or to one built from the input (found or created). */
+  async link(productId: string, input: LinkInput) {
+    const product = await this.prisma.product.findUnique({ where: { id: productId } });
+    if (!product) throw new NotFoundException('Producto no encontrado');
+    if (product.isDiscontinued) throw refuse('PRODUCT_ARCHIVED', 'Un producto archivado no se edita');
+    if (product.medicationDefinitionId) {
+      throw refuse('ALREADY_A_MEDICATION', 'Este producto ya es un medicamento', { definitionId: product.medicationDefinitionId });
+    }
+    const hasId = input?.definitionId !== undefined;
+    const hasDefinition = input?.definition !== undefined;
+    if (hasId && hasDefinition) throw invalid('definitionId', 'Manda definitionId o definition, no ambos');
+    if (!hasId && !hasDefinition) throw invalid('definition', 'Falta definitionId o definition');
+
+    let definitionId: string;
+    if (hasId) {
+      if (typeof input.definitionId !== 'string' || !(await this.prisma.medicationDefinition.findUnique({ where: { id: input.definitionId } }))) {
+        throw refuse('DEFINITION_NOT_FOUND', 'El medicamento no existe', {}, NotFoundException as never);
+      }
+      definitionId = input.definitionId;
+    } else {
+      definitionId = await this.definitionFrom(input.definition!);
+    }
+
+    // A presentación already on the product is kept (as its manual one); otherwise the derived one.
+    let presentation = product.manualPresentation ?? product.presentation;
+    if (!presentation) {
+      const found = await this.substances(definitionId);
+      presentation = derivePresentation(found.form, found.substances, product.quantity, product.primaryPackaging, product.secondaryPackaging, product.primaryContent);
+    }
+    const updated = await this.prisma.product.update({
+      where: { id: productId },
+      data: { medicationDefinitionId: definitionId, presentation, ...(product.manualPresentation === null && product.presentation && { manualPresentation: product.presentation }) },
+    });
+    return { product: updated, definitionId };
+  }
+
+  /** Clears the link only: name, category, manual presentation stay, and the shared definition is never deleted. */
+  async unlink(productId: string) {
+    const product = await this.prisma.product.findUnique({ where: { id: productId } });
+    if (!product) throw new NotFoundException('Producto no encontrado');
+    if (product.isDiscontinued) throw refuse('PRODUCT_ARCHIVED', 'Un producto archivado no se edita');
+    if (!product.medicationDefinitionId) throw refuse('NOT_A_MEDICATION', 'Este producto no es un medicamento');
+    const updated = await this.prisma.product.update({ where: { id: productId }, data: { medicationDefinitionId: null } });
+    return { product: updated };
+  }
+
+  private async definitionFrom(def: DefinitionInput): Promise<string> {
+    if (!FORMS.includes(def?.form)) throw invalid('form', 'La forma farmacéutica no es válida');
+    if (!ROUTES.includes(def.route)) throw invalid('route', 'La vía de administración no es válida');
+    const strength = typeof def.strength === 'string' ? def.strength.trim() : '';
+    if (!strength) throw invalid('strength', 'Escribe la concentración');
+    if (!Array.isArray(def.ingredients) || def.ingredients.length === 0 || def.ingredients.length > MAX_INGREDIENTS) {
+      throw invalid('ingredients', `Pon de 1 a ${MAX_INGREDIENTS} ingredientes activos`);
+    }
+    const ingredients = [];
+    for (const raw of def.ingredients) {
+      let activeIngredientId: string;
+      if (raw?.activeIngredientId !== undefined) {
+        if (typeof raw.activeIngredientId !== 'string' || !(await this.prisma.activeIngredient.findUnique({ where: { id: raw.activeIngredientId } }))) {
+          throw invalid('ingredients', 'Un ingrediente activo no existe');
+        }
+        activeIngredientId = raw.activeIngredientId;
+      } else if (typeof raw?.name === 'string' && raw.name.trim()) {
+        activeIngredientId = await findOrCreateActiveIngredient(this.prisma as never, raw.name);
+      } else throw invalid('ingredients', 'Cada ingrediente necesita nombre o activeIngredientId');
+      if (raw.concentrationValue !== undefined && (typeof raw.concentrationValue !== 'number' || !(raw.concentrationValue > 0))) {
+        throw invalid('ingredients', 'La concentración debe ser un número mayor que cero');
+      }
+      ingredients.push({ activeIngredientId, concentrationValue: raw.concentrationValue, concentrationUnit: raw.concentrationUnit?.trim() || undefined });
+    }
+    const name = def.name?.trim() || (await this.generatedName(ingredients, def.form));
+    return findOrCreateMedicationDefinition(this.prisma as never, { name, form: def.form, route: def.route, strength, ingredients });
+  }
+
+  private async generatedName(ingredients: { activeIngredientId: string; concentrationValue?: number; concentrationUnit?: string }[], form: PharmaceuticalForm) {
+    const rows = await this.prisma.activeIngredient.findMany({ where: { id: { in: ingredients.map((i) => i.activeIngredientId) } } });
+    const substances: Substance[] = ingredients.map((i, order) => ({
+      name: rows.find((r) => r.id === i.activeIngredientId)!.name,
+      value: i.concentrationValue ?? null,
+      unit: i.concentrationUnit ?? null,
+      order,
+    }));
+    return deriveName(substances, form);
+  }
+
+  private async substances(definitionId: string) {
+    const definition = await this.prisma.medicationDefinition.findUniqueOrThrow({
+      where: { id: definitionId },
+      include: { ingredients: { include: { activeIngredient: true } } },
+    });
+    const substances: Substance[] = definition.ingredients.map((i) => ({
+      name: i.activeIngredient.name,
+      value: i.concentrationValue !== null ? Number(i.concentrationValue) : null,
+      unit: i.concentrationUnit,
+      order: i.order,
+    }));
+    return { form: definition.form, substances };
+  }
+}
