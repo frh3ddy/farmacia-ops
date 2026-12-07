@@ -147,6 +147,37 @@ describe('ProductMedicationLinkService.unlink', () => {
     });
   });
 
+  test('unlinking also resets receta and controlado, so a stale true cannot stay on a non-medicine', async () => {
+    const { definitionId } = await newDefinition(`Tramadol-${unique()}`);
+    const product = await newProduct({ medicationDefinitionId: definitionId, requiresPrescription: true, isControlled: true });
+
+    await service.unlink(product.id);
+    const saved = await prisma.product.findUniqueOrThrow({ where: { id: product.id } });
+
+    assert({
+      given: 'a linked product marked receta and controlado, then unlinked',
+      should: 'clear both flags',
+      actual: [saved.requiresPrescription, saved.isControlled],
+      expected: [false, false],
+    });
+  });
+
+  test('two links at once: one wins, the other is told it is already a medication', async () => {
+    const a = await newDefinition(`Diclofenaco-${unique()}`);
+    const b = await newDefinition(`Ketorolaco-${unique()}`);
+    const product = await newProduct();
+
+    const results = await Promise.all([failure(service.link(product.id, { definitionId: a.definitionId })), failure(service.link(product.id, { definitionId: b.definitionId }))]);
+    const linkedTo = (await prisma.product.findUniqueOrThrow({ where: { id: product.id } })).medicationDefinitionId;
+
+    assert({
+      given: 'the same unlinked product linked to two definitions at the same moment',
+      should: 'link it once and answer ALREADY_A_MEDICATION to the other',
+      actual: [results.filter((r) => r === 'done').length, results.filter((r) => Array.isArray(r) && r[1] === 'ALREADY_A_MEDICATION').length, [a.definitionId, b.definitionId].includes(linkedTo as string)],
+      expected: [1, 1, true],
+    });
+  });
+
   test('refusals carry a code', async () => {
     const plain = await newProduct();
     const { definitionId } = await newDefinition(`Omeprazol-${unique()}`);
