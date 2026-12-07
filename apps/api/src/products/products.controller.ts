@@ -4,6 +4,7 @@ import {
   Post,
   Patch,
   Put,
+  Delete,
   Body,
   Param,
   Query,
@@ -23,6 +24,7 @@ import { ProductArchiveService } from './product-archive';
 import { ProductMergeService } from './product-merge';
 import { ProductBarcodeService, type BarcodeInput } from './product-barcodes';
 import { ProductAttributeService, type Attribute } from './product-attributes';
+import { ProductMedicationLinkService, type LinkInput } from './product-medication-link';
 import { ProductsService, CreateProductInput, UpdatePriceInput, withoutCosts, PRODUCT_LIST_FILTERS, ProductListFilter } from './products.service';
 import { InventoryAgingService } from '../inventory-aging/inventory-aging.service';
 import { CatalogSearchService } from './catalog-search.service';
@@ -92,6 +94,7 @@ export class ProductsController {
     private readonly productBarcodeService: ProductBarcodeService,
     private readonly productMergeService: ProductMergeService,
     private readonly productAttributeService: ProductAttributeService,
+    private readonly productMedicationLinkService: ProductMedicationLinkService,
   ) {}
 
   /**
@@ -258,6 +261,29 @@ export class ProductsController {
   @Roles('OWNER')
   async createCategory(@Body() body: { name?: string; parentId?: string }) {
     return { success: true, data: { category: await this.productsService.createCategory(body) } };
+  }
+
+  /**
+   * The picker for "Vincular a un medicamento": definitions whose name or an ingredient matches `q`
+   * (max 20; empty `q` → []).
+   * GET /products/medication-definitions?q=
+   * NOTE: Must be BEFORE @Get(':id') so "medication-definitions" is not captured as an id param.
+   */
+  @Get('medication-definitions')
+  @Roles('OWNER', 'MANAGER')
+  async medicationDefinitions(@Query('q') q?: string) {
+    return { success: true, data: await this.productMedicationLinkService.searchDefinitions(q ?? '') };
+  }
+
+  /**
+   * The allowed pharmaceutical forms and administration routes (schema enum values).
+   * GET /products/medication-options  ->  { forms: string[], routes: string[] }
+   * NOTE: Must be BEFORE @Get(':id') so "medication-options" is not captured as an id param.
+   */
+  @Get('medication-options')
+  @Roles('OWNER', 'MANAGER')
+  medicationOptions() {
+    return { success: true, data: this.productMedicationLinkService.options() };
   }
 
   /**
@@ -556,6 +582,32 @@ export class ProductsController {
   @Roles('OWNER')
   async setBarcodes(@Param('id') id: string, @Body() body: BarcodeInput) {
     return { success: true, data: await this.productBarcodeService.setBarcodes(id, body) };
+  }
+
+  /**
+   * Link a product to a medication (#21): an existing `definitionId`, or a `definition`
+   * { name?, form, route, strength, ingredients: [{ name | activeIngredientId, concentrationValue?, concentrationUnit? }] }
+   * found or created. The product keeps its name and category.
+   * POST /products/:id/medication
+   * Roles: OWNER. 400 ALREADY_A_MEDICATION {definitionId} | DEFINITION_INVALID {field} | PRODUCT_ARCHIVED;
+   * 404 DEFINITION_NOT_FOUND or unknown product.
+   */
+  @Post(':id/medication')
+  @Roles('OWNER')
+  async linkMedication(@Param('id') id: string, @Body() body: LinkInput) {
+    return { success: true, data: await this.productMedicationLinkService.link(id, body ?? {}) };
+  }
+
+  /**
+   * Undo the link: clears medicationDefinitionId and the receta/controlado flags. Name, category and
+   * presentación stay, and the shared definition is never deleted.
+   * DELETE /products/:id/medication
+   * Roles: OWNER. 400 NOT_A_MEDICATION (not linked) | PRODUCT_ARCHIVED.
+   */
+  @Delete(':id/medication')
+  @Roles('OWNER')
+  async unlinkMedication(@Param('id') id: string) {
+    return { success: true, data: await this.productMedicationLinkService.unlink(id) };
   }
 
   /**
