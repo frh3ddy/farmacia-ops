@@ -1351,6 +1351,10 @@ export class ProductsService {
       nameMode?: 'WHOLE' | 'PARTS';
       baseName?: string;
       nameParts?: string[];
+      /** A medication's own fields (#21 6b); the shared MedicationDefinition is never edited. */
+      presentation?: string;
+      requiresPrescription?: boolean;
+      isControlled?: boolean;
     },
   ): Promise<{ product: Product; squareSynced: boolean }> {
     const isText = (value: unknown) => typeof value === 'string';
@@ -1373,6 +1377,9 @@ export class ProductsService {
       [input.pieces, (v) => isWholeNumber(v) && (v as number) > 0, 'Las piezas deben ser un número entero mayor que cero'],
       [input.nameMode, (v) => v === 'WHOLE' || v === 'PARTS', 'nameMode debe ser WHOLE o PARTS'],
       [input.baseName, isText, 'El nombre base debe ser texto'],
+      [input.presentation, isText, 'La presentación debe ser texto'],
+      [input.requiresPrescription, isBoolean, '"Requiere receta" debe ser sí o no'],
+      [input.isControlled, isBoolean, '"Sustancia controlada" debe ser sí o no'],
     ]);
     if (input.nameParts !== undefined) {
       assertWordList(input.nameParts, 'nameParts');
@@ -1386,7 +1393,7 @@ export class ProductsService {
       throw new BadRequestException('Manda el nombre o usa el nombre generado, no ambos');
     }
     const sent = (
-      ['name', 'description', 'categoryId', 'sku', 'gtin', 'useGeneratedName', 'labId', 'labName', 'size', 'isSterile', 'pieces', 'nameMode', 'baseName', 'nameParts'] as const
+      ['name', 'description', 'categoryId', 'sku', 'gtin', 'useGeneratedName', 'labId', 'labName', 'size', 'isSterile', 'pieces', 'nameMode', 'baseName', 'nameParts', 'presentation', 'requiresPrescription', 'isControlled'] as const
     ).filter((key) => input[key] !== undefined);
     if (sent.length === 0) throw new BadRequestException('No hay nada que cambiar');
     let name = input.name?.trim();
@@ -1404,6 +1411,26 @@ export class ProductsService {
     }
     if (nameMode === 'PARTS' && product.medicationDefinitionId) {
       throw new BadRequestException('Los medicamentos no usan nombre por partes');
+    }
+
+    // Receta, controlado and presentación belong to a medication; '' on presentación drops
+    // the manual one and the derived presentación comes back.
+    let presentationUpdate: { presentation: string | null; manualPresentation: string | null } | undefined;
+    if (input.presentation !== undefined || input.requiresPrescription !== undefined || input.isControlled !== undefined) {
+      if (!product.medicationDefinitionId) {
+        throw new BadRequestException({ success: false, code: 'NOT_A_MEDICATION', message: 'Este producto no es un medicamento' });
+      }
+      if (input.presentation !== undefined) {
+        const manual = input.presentation.trim() || null;
+        let shown = manual;
+        if (!shown) {
+          const found = await this.medicationSubstances(product.medicationDefinitionId);
+          shown = found
+            ? derivePresentation(found.definition.form, found.substances, product.quantity, product.primaryPackaging, product.secondaryPackaging, product.primaryContent)
+            : null;
+        }
+        presentationUpdate = { presentation: shown, manualPresentation: manual };
+      }
     }
 
     // The generated name only; a manual presentación is a separate choice and stays.
@@ -1514,6 +1541,9 @@ export class ProductsService {
           ...(input.nameMode !== undefined && { nameMode: input.nameMode }),
           ...(baseNameInput !== undefined && { baseName: baseNameInput }),
           ...(input.nameParts !== undefined && { nameParts: input.nameParts }),
+          ...presentationUpdate,
+          ...(input.requiresPrescription !== undefined && { requiresPrescription: input.requiresPrescription }),
+          ...(input.isControlled !== undefined && { isControlled: input.isControlled }),
         },
       });
       return { product: updated, squareSynced };

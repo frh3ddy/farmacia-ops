@@ -52,6 +52,10 @@ interface UpdateProductDto {
   nameMode?: 'WHOLE' | 'PARTS';
   baseName?: string;
   nameParts?: string[];
+  /** A medication's own fields (#21 6b); 400 NOT_A_MEDICATION on any other product. '' on presentation drops the manual one. */
+  presentation?: string;
+  requiresPrescription?: boolean;
+  isControlled?: boolean;
 }
 
 interface UpdatePriceDto {
