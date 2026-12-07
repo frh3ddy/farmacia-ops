@@ -22,6 +22,7 @@ import type { MulterOptions } from '@nestjs/platform-express/multer/interfaces/m
 import { ProductArchiveService } from './product-archive';
 import { ProductMergeService } from './product-merge';
 import { ProductBarcodeService, type BarcodeInput } from './product-barcodes';
+import { ProductAttributeService, type Attribute } from './product-attributes';
 import { ProductsService, CreateProductInput, UpdatePriceInput, withoutCosts, PRODUCT_LIST_FILTERS, ProductListFilter } from './products.service';
 import { InventoryAgingService } from '../inventory-aging/inventory-aging.service';
 import { CatalogSearchService } from './catalog-search.service';
@@ -86,6 +87,7 @@ export class ProductsController {
     private readonly productArchiveService: ProductArchiveService,
     private readonly productBarcodeService: ProductBarcodeService,
     private readonly productMergeService: ProductMergeService,
+    private readonly productAttributeService: ProductAttributeService,
   ) {}
 
   /**
@@ -252,6 +254,39 @@ export class ProductsController {
   @Roles('OWNER')
   async createCategory(@Body() body: { name?: string; parentId?: string }) {
     return { success: true, data: { category: await this.productsService.createCategory(body) } };
+  }
+
+  /**
+   * Suggestion chips for "Agregar atributo": the category's template keys first, then
+   * every used key by how many products carry it.
+   * GET /products/attribute-keys?categoryId=
+   * NOTE: Must be BEFORE @Get(':id') so "attribute-keys" is not captured as an id param.
+   */
+  @Get('attribute-keys')
+  @Roles('OWNER', 'MANAGER')
+  async attributeKeys(@Query('categoryId') categoryId?: string) {
+    return { success: true, data: await this.productAttributeService.attributeKeys(categoryId || undefined) };
+  }
+
+  /**
+   * A category's suggested attribute keys (a template, not a rule). GET: OWNER, MANAGER.
+   * GET /products/categories/:id/attribute-template  ->  { keys: string[] }
+   */
+  @Get('categories/:id/attribute-template')
+  @Roles('OWNER', 'MANAGER')
+  async getAttributeTemplate(@Param('id') id: string) {
+    return { success: true, data: await this.productAttributeService.getTemplate(id) };
+  }
+
+  /**
+   * Replace a category's attribute template. Roles: OWNER.
+   * PUT /products/categories/:id/attribute-template  { keys: string[] }
+   * 400 ATTRIBUTE_INVALID | ATTRIBUTE_KEY_DUPLICATE | ATTRIBUTE_LIMIT (max 20); 404 unknown category.
+   */
+  @Put('categories/:id/attribute-template')
+  @Roles('OWNER')
+  async setAttributeTemplate(@Param('id') id: string, @Body() body: { keys?: string[] }) {
+    return { success: true, data: await this.productAttributeService.setTemplate(id, body ?? {}) };
   }
 
   /**
@@ -517,6 +552,18 @@ export class ProductsController {
   @Roles('OWNER')
   async setBarcodes(@Param('id') id: string, @Body() body: BarcodeInput) {
     return { success: true, data: await this.productBarcodeService.setBarcodes(id, body) };
+  }
+
+  /**
+   * Replace a product's free-form attributes (the detail GET carries them as `attributes`).
+   * PUT /products/:id/attributes  { attributes: [{ key, value }] }
+   * Roles: OWNER. Max 20, key 1–40 chars (unique ignoring case), value 1–200 chars.
+   * 400 ATTRIBUTE_INVALID {key?} | ATTRIBUTE_KEY_DUPLICATE {key} | ATTRIBUTE_LIMIT | PRODUCT_ARCHIVED.
+   */
+  @Put(':id/attributes')
+  @Roles('OWNER')
+  async setAttributes(@Param('id') id: string, @Body() body: { attributes?: Attribute[] }) {
+    return { success: true, data: { attributes: await this.productAttributeService.setAttributes(id, body ?? {}) } };
   }
 
   /**

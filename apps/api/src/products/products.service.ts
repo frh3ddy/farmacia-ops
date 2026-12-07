@@ -2162,6 +2162,7 @@ export class ProductsService {
           orderBy: { receivedAt: 'desc' },
         },
         looseLinks: looseLinkAt(locationId),
+        attributes: { orderBy: { position: 'asc' } },
       },
     });
 
@@ -2178,12 +2179,13 @@ export class ProductsService {
       0
     );
     const averageCost = totalInventory > 0 ? totalCost / totalInventory : null;
-    const { looseLinks, ...row } = product;
+    const { looseLinks, attributes, ...row } = product;
 
     return {
       success: true,
       data: {
         ...row,
+        attributes: attributes.map(({ key, value }) => ({ key, value })),
         looseProductId: looseLinks[0]?.looseProductId ?? null,
         sellingPrice: mapping ? this.fromCents(Number(mapping.priceCents)) : null,
         currency: mapping?.currency || CURRENCY,

@@ -269,6 +269,7 @@ model Product {
   laboratory           Laboratory?                @relation(fields: [labId], references: [id])
   medicationDefinition MedicationDefinition?      @relation(fields: [medicationDefinitionId], references: [id])
   suppliers            SupplierProduct[]
+  attributes           ProductAttribute[]
   supplierCostHistory  SupplierCostHistory[]
   inventories          Inventory[]
   placements           Placement[]
@@ -315,6 +316,31 @@ model ProductBarcode {
 
   @@unique([productId, code])
   @@index([code])
+}
+
+// #21 6c: a product's free-form attributes ("Color: Azul"), in the order the owner
+// set them. Keys are unique per product ignoring case (enforced in
+// product-attributes.ts); text only, app only — never sent to Square.
+model ProductAttribute {
+  productId String
+  key       String
+  value     String
+  position  Int
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@id([productId, key])
+}
+
+// Suggested attribute keys for a category's products (a template, not a rule).
+model CategoryAttributeKey {
+  categoryId String
+  key        String
+  position   Int
+
+  category Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@id([categoryId, key])
 }
 
 enum NameMode {
@@ -439,9 +465,10 @@ model Category {
   parentId        String?
   symptomKeywords String[] @default([])
 
-  parent   Category?  @relation("CategoryHierarchy", fields: [parentId], references: [id])
-  children Category[] @relation("CategoryHierarchy")
-  products Product[]
+  parent            Category?              @relation("CategoryHierarchy", fields: [parentId], references: [id])
+  children          Category[]             @relation("CategoryHierarchy")
+  products          Product[]
+  attributeTemplate CategoryAttributeKey[]
 
   @@index([parentId])
 }
