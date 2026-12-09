@@ -2224,6 +2224,7 @@ export class ProductsService {
               form: found.definition.form,
               route: found.definition.route,
               strength: found.definition.strength,
+              productCount: await this.prisma.product.count({ where: { medicationDefinitionId: found.definition.id } }),
               ingredients: found.substances.map(({ name, value, unit, order }) => ({ name, concentrationValue: value, concentrationUnit: unit, order })),
             }
           : null,

@@ -32,27 +32,33 @@ export type MedicationDefinitionInput = {
  * before creating a new row. Per-ingredient concentración doesn't factor into
  * identity (it's derived-naming/display data), only the ingredient id set does.
  */
+export const sameStrength = (a: string, b: string) => a.replace(/\s+/g, '').toLowerCase() === b.replace(/\s+/g, '').toLowerCase();
+
+/** An existing definition with this form, route, strength ("500mg" = "500 mg") and ingredient set. */
+export async function findMatchingDefinitionId(
+  prisma: PrismaClient,
+  input: { form: PharmaceuticalForm; route: AdministrationRoute; strength: string; ingredientIds: string[] },
+): Promise<string | null> {
+  const wanted = [...input.ingredientIds].sort();
+  const candidates = await prisma.medicationDefinition.findMany({
+    where: { form: input.form, route: input.route },
+    include: { ingredients: { select: { activeIngredientId: true } } },
+  });
+  for (const candidate of candidates) {
+    const ids = candidate.ingredients.map((i) => i.activeIngredientId).sort();
+    if (sameStrength(candidate.strength, input.strength) && ids.length === wanted.length && ids.every((id, i) => id === wanted[i])) {
+      return candidate.id;
+    }
+  }
+  return null;
+}
+
 export async function findOrCreateMedicationDefinition(
   prisma: PrismaClient,
   input: MedicationDefinitionInput,
 ): Promise<string> {
-  const wantedIngredients = [...input.ingredients.map((i) => i.activeIngredientId)].sort();
-
-  const candidates = await prisma.medicationDefinition.findMany({
-    where: { form: input.form, route: input.route, strength: input.strength },
-    include: { ingredients: { select: { activeIngredientId: true } } },
-  });
-
-  for (const candidate of candidates) {
-    const candidateIngredients = candidate.ingredients.map((i) => i.activeIngredientId).sort();
-    if (
-      candidateIngredients.length === wantedIngredients.length &&
-      candidateIngredients.every((id, i) => id === wantedIngredients[i])
-    ) {
-      return candidate.id;
-    }
-  }
-
+  const found = await findMatchingDefinitionId(prisma, { ...input, ingredientIds: input.ingredients.map((i) => i.activeIngredientId) });
+  if (found) return found;
   const created = await prisma.medicationDefinition.create({
     data: {
       name: input.name,
