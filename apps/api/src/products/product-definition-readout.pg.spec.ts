@@ -39,8 +39,9 @@ describe('ProductsService.getProduct medication readout', () => {
         data.medicationDefinition.ingredients,
         typeof data.generatedName,
         data.generatedName.includes(ingredient),
+        data.medicationDefinition.productCount,
       ],
-      expected: ['TABLET', 'ORAL', '10 mg', [{ name: ingredient, concentrationValue: 10, concentrationUnit: 'mg', order: 1 }], 'string', true],
+      expected: ['TABLET', 'ORAL', '10 mg', [{ name: ingredient, concentrationValue: 10, concentrationUnit: 'mg', order: 1 }], 'string', true, 1],
     });
   });
 

@@ -2,7 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { AdministrationRoute, PharmaceuticalForm } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { deriveName, derivePresentation, type Substance } from './derived-naming';
-import { findOrCreateActiveIngredient, findOrCreateMedicationDefinition } from './medication-definition';
+import { findMatchingDefinitionId, findOrCreateActiveIngredient, findOrCreateMedicationDefinition } from './medication-definition';
 
 type IngredientInput = { name?: string; activeIngredientId?: string; concentrationValue?: number; concentrationUnit?: string };
 export type DefinitionInput = { name?: string; form: PharmaceuticalForm; route: AdministrationRoute; strength: string; ingredients: IngredientInput[] };
@@ -11,6 +11,7 @@ export type LinkInput = { definitionId?: string; definition?: DefinitionInput };
 const FORMS = Object.values(PharmaceuticalForm);
 const ROUTES = Object.values(AdministrationRoute);
 const MAX_INGREDIENTS = 10;
+type ResolvedIngredient = { activeIngredientId: string; concentrationValue?: number; concentrationUnit?: string };
 
 const refuse = (code: string, message: string, extra: object = {}, Exception: typeof BadRequestException = BadRequestException) =>
   new Exception({ success: false, code, message, ...extra });
@@ -65,20 +66,7 @@ export class ProductMedicationLinkService {
     if (product.medicationDefinitionId) {
       throw refuse('ALREADY_A_MEDICATION', 'Este producto ya es un medicamento', { definitionId: product.medicationDefinitionId });
     }
-    const hasId = input?.definitionId !== undefined;
-    const hasDefinition = input?.definition !== undefined;
-    if (hasId && hasDefinition) throw invalid('definitionId', 'Manda definitionId o definition, no ambos');
-    if (!hasId && !hasDefinition) throw invalid('definition', 'Falta definitionId o definition');
-
-    let definitionId: string;
-    if (hasId) {
-      if (typeof input.definitionId !== 'string' || !(await this.prisma.medicationDefinition.findUnique({ where: { id: input.definitionId } }))) {
-        throw refuse('DEFINITION_NOT_FOUND', 'El medicamento no existe', {}, NotFoundException as never);
-      }
-      definitionId = input.definitionId;
-    } else {
-      definitionId = await this.definitionFrom(input.definition!);
-    }
+    const definitionId = await this.resolveDefinition(input);
 
     // A presentación already on the product is kept (as its manual one); otherwise the derived one.
     let presentation = product.manualPresentation ?? product.presentation;
@@ -99,6 +87,60 @@ export class ProductMedicationLinkService {
     return { product: updated, definitionId };
   }
 
+  /** Moves a linked product to another definition (existing or built from the input) in one call; receta and controlado stay. */
+  async relink(productId: string, input: LinkInput) {
+    const product = await this.prisma.product.findUnique({ where: { id: productId } });
+    if (!product) throw new NotFoundException('Producto no encontrado');
+    if (product.isDiscontinued) throw refuse('PRODUCT_ARCHIVED', 'Un producto archivado no se edita');
+    if (!product.medicationDefinitionId) throw refuse('NOT_A_MEDICATION', 'Este producto no es un medicamento');
+    const definitionId = await this.resolveDefinition(input);
+
+    // The derived presentación follows the new definition; a manual one stays.
+    let presentation = product.presentation;
+    if (product.manualPresentation === null) {
+      const found = await this.substances(definitionId);
+      presentation = derivePresentation(found.form, found.substances, product.quantity, product.primaryPackaging, product.secondaryPackaging, product.primaryContent);
+    }
+    // Guarded on the definition we read: two relinks at once cannot both win.
+    const { count } = await this.prisma.product.updateMany({
+      where: { id: productId, medicationDefinitionId: product.medicationDefinitionId },
+      data: { medicationDefinitionId: definitionId, presentation },
+    });
+    if (count === 0) throw refuse('CHANGED_MEANWHILE', 'El medicamento cambió mientras tanto; vuelve a intentar');
+    return { product: await this.prisma.product.findUniqueOrThrow({ where: { id: productId } }), definitionId };
+  }
+
+  /**
+   * The existing definition that `definition` would link to (same rule as create: ingredients,
+   * strength, form, route; "500mg" = "500 mg"), with how many products use it, or null.
+   * Creates nothing: an ingredient name nobody has yet simply means no match.
+   */
+  async matchDefinition(def: DefinitionInput) {
+    if (!FORMS.includes(def?.form)) throw invalid('form', 'La forma farmacéutica no es válida');
+    if (!ROUTES.includes(def.route)) throw invalid('route', 'La vía de administración no es válida');
+    const strength = typeof def.strength === 'string' ? def.strength.trim() : '';
+    if (!strength) throw invalid('strength', 'Escribe la concentración');
+    const ingredients = await this.resolveIngredients(def.ingredients, false);
+    if (!ingredients) return { definition: null };
+    const id = await findMatchingDefinitionId(this.prisma as never, { form: def.form, route: def.route, strength, ingredientIds: ingredients.map((i) => i.activeIngredientId) });
+    if (!id) return { definition: null };
+    const [found] = await this.prisma.medicationDefinition.findMany({
+      where: { id },
+      include: { ingredients: { orderBy: { order: 'asc' }, include: { activeIngredient: true } }, _count: { select: { products: true } } },
+    });
+    return {
+      definition: {
+        id,
+        name: found.name,
+        form: found.form,
+        route: found.route,
+        strength: found.strength,
+        productCount: found._count.products,
+        ingredients: found.ingredients.map((i) => ({ name: i.activeIngredient.name, concentrationValue: i.concentrationValue === null ? null : Number(i.concentrationValue), concentrationUnit: i.concentrationUnit })),
+      },
+    };
+  }
+
   /** Clears the link and the medication-only flags (receta, controlado); name, category, presentation stay, and the shared definition is never deleted. */
   async unlink(productId: string) {
     const product = await this.prisma.product.findUnique({ where: { id: productId } });
@@ -109,16 +151,37 @@ export class ProductMedicationLinkService {
     return { product: updated };
   }
 
+  private async resolveDefinition(input: LinkInput): Promise<string> {
+    const hasId = input?.definitionId !== undefined;
+    const hasDefinition = input?.definition !== undefined;
+    if (hasId && hasDefinition) throw invalid('definitionId', 'Manda definitionId o definition, no ambos');
+    if (!hasId && !hasDefinition) throw invalid('definition', 'Falta definitionId o definition');
+    if (hasDefinition) return this.definitionFrom(input.definition!);
+    if (typeof input.definitionId !== 'string' || !(await this.prisma.medicationDefinition.findUnique({ where: { id: input.definitionId } }))) {
+      throw refuse('DEFINITION_NOT_FOUND', 'El medicamento no existe', {}, NotFoundException as never);
+    }
+    return input.definitionId;
+  }
+
   private async definitionFrom(def: DefinitionInput): Promise<string> {
     if (!FORMS.includes(def?.form)) throw invalid('form', 'La forma farmacéutica no es válida');
     if (!ROUTES.includes(def.route)) throw invalid('route', 'La vía de administración no es válida');
     const strength = typeof def.strength === 'string' ? def.strength.trim() : '';
     if (!strength) throw invalid('strength', 'Escribe la concentración');
-    if (!Array.isArray(def.ingredients) || def.ingredients.length === 0 || def.ingredients.length > MAX_INGREDIENTS) {
+    const ingredients = await this.resolveIngredients(def.ingredients);
+    const name = def.name?.trim() || (await this.generatedName(ingredients, def.form));
+    return findOrCreateMedicationDefinition(this.prisma as never, { name, form: def.form, route: def.route, strength, ingredients });
+  }
+
+  /** With `create` false an ingredient name nobody has returns null instead of being added. */
+  private async resolveIngredients(list: IngredientInput[]): Promise<ResolvedIngredient[]>;
+  private async resolveIngredients(list: IngredientInput[], create: false): Promise<ResolvedIngredient[] | null>;
+  private async resolveIngredients(list: IngredientInput[], create = true): Promise<ResolvedIngredient[] | null> {
+    if (!Array.isArray(list) || list.length === 0 || list.length > MAX_INGREDIENTS) {
       throw invalid('ingredients', `Pon de 1 a ${MAX_INGREDIENTS} ingredientes activos`);
     }
-    const ingredients = [];
-    for (const raw of def.ingredients) {
+    const ingredients: ResolvedIngredient[] = [];
+    for (const raw of list) {
       let activeIngredientId: string;
       if (raw?.activeIngredientId !== undefined) {
         if (typeof raw.activeIngredientId !== 'string' || !(await this.prisma.activeIngredient.findUnique({ where: { id: raw.activeIngredientId } }))) {
@@ -126,15 +189,19 @@ export class ProductMedicationLinkService {
         }
         activeIngredientId = raw.activeIngredientId;
       } else if (typeof raw?.name === 'string' && raw.name.trim()) {
-        activeIngredientId = await findOrCreateActiveIngredient(this.prisma as never, raw.name);
+        if (create) activeIngredientId = await findOrCreateActiveIngredient(this.prisma as never, raw.name);
+        else {
+          const known = await this.prisma.activeIngredient.findFirst({ where: { name: { equals: raw.name.trim(), mode: 'insensitive' } } });
+          if (!known) return null;
+          activeIngredientId = known.id;
+        }
       } else throw invalid('ingredients', 'Cada ingrediente necesita nombre o activeIngredientId');
       if (raw.concentrationValue !== undefined && (typeof raw.concentrationValue !== 'number' || !(raw.concentrationValue > 0))) {
         throw invalid('ingredients', 'La concentración debe ser un número mayor que cero');
       }
       ingredients.push({ activeIngredientId, concentrationValue: raw.concentrationValue, concentrationUnit: raw.concentrationUnit?.trim() || undefined });
     }
-    const name = def.name?.trim() || (await this.generatedName(ingredients, def.form));
-    return findOrCreateMedicationDefinition(this.prisma as never, { name, form: def.form, route: def.route, strength, ingredients });
+    return ingredients;
   }
 
   private async generatedName(ingredients: { activeIngredientId: string; concentrationValue?: number; concentrationUnit?: string }[], form: PharmaceuticalForm) {

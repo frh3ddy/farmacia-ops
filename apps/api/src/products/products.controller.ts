@@ -24,7 +24,7 @@ import { ProductArchiveService } from './product-archive';
 import { ProductMergeService } from './product-merge';
 import { ProductBarcodeService, type BarcodeInput } from './product-barcodes';
 import { ProductAttributeService, type Attribute } from './product-attributes';
-import { ProductMedicationLinkService, type LinkInput } from './product-medication-link';
+import { ProductMedicationLinkService, type DefinitionInput, type LinkInput } from './product-medication-link';
 import { ProductsService, CreateProductInput, UpdatePriceInput, withoutCosts, PRODUCT_LIST_FILTERS, ProductListFilter } from './products.service';
 import { InventoryAgingService } from '../inventory-aging/inventory-aging.service';
 import { CatalogSearchService } from './catalog-search.service';
@@ -273,6 +273,19 @@ export class ProductsController {
   @Roles('OWNER', 'MANAGER')
   async medicationDefinitions(@Query('q') q?: string) {
     return { success: true, data: await this.productMedicationLinkService.searchDefinitions(q ?? '') };
+  }
+
+  /**
+   * Preview "Ya existe, usar el existente": the definition a `definition` body would link to, or null.
+   * Same rule as create (ingredients, strength, form, route; "500mg" = "500 mg"). Creates nothing.
+   * POST /products/medication-definitions/match  { form, route, strength, ingredients: [{ name | activeIngredientId, concentrationValue?, concentrationUnit? }] }
+   *   ->  { data: { definition: { id, name, form, route, strength, productCount, ingredients } | null } }
+   * Roles: OWNER, MANAGER. 400 DEFINITION_INVALID {field}.
+   */
+  @Post('medication-definitions/match')
+  @Roles('OWNER', 'MANAGER')
+  async matchMedicationDefinition(@Body() body: DefinitionInput) {
+    return { success: true, data: await this.productMedicationLinkService.matchDefinition(body) };
   }
 
   /**
@@ -596,6 +609,17 @@ export class ProductsController {
   @Roles('OWNER')
   async linkMedication(@Param('id') id: string, @Body() body: LinkInput) {
     return { success: true, data: await this.productMedicationLinkService.link(id, body ?? {}) };
+  }
+
+  /**
+   * Move a linked product to another definition in one call ("solo este producto"); same body as POST.
+   * Receta and controlado stay. PUT /products/:id/medication
+   * Roles: OWNER. 400 NOT_A_MEDICATION | DEFINITION_INVALID | PRODUCT_ARCHIVED | CHANGED_MEANWHILE; 404 DEFINITION_NOT_FOUND.
+   */
+  @Put(':id/medication')
+  @Roles('OWNER')
+  async relinkMedication(@Param('id') id: string, @Body() body: LinkInput) {
+    return { success: true, data: await this.productMedicationLinkService.relink(id, body ?? {}) };
   }
 
   /**
