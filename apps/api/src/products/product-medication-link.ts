@@ -31,7 +31,7 @@ export class ProductMedicationLinkService {
   }
 
   async searchDefinitions(q: string) {
-    const term = (q ?? '').trim();
+    const term = typeof q === 'string' ? q.trim() : '';
     if (!term) return [];
     const rows = await this.prisma.medicationDefinition.findMany({
       where: {
@@ -94,6 +94,7 @@ export class ProductMedicationLinkService {
     if (product.isDiscontinued) throw refuse('PRODUCT_ARCHIVED', 'Un producto archivado no se edita');
     if (!product.medicationDefinitionId) throw refuse('NOT_A_MEDICATION', 'Este producto no es un medicamento');
     const definitionId = await this.resolveDefinition(input);
+    if (definitionId === product.medicationDefinitionId && input.definition) await this.assertNothingLost(definitionId, input.definition);
 
     // The derived presentación follows the new definition; a manual one stays.
     let presentation = product.presentation;
@@ -151,6 +152,23 @@ export class ProductMedicationLinkService {
     return { product: updated };
   }
 
+  /**
+   * A body that resolves to the product's current definition changes nothing, because the match
+   * ignores name and concentrations. Refuse when it asked for either, so the edit is not silently lost.
+   */
+  private async assertNothingLost(definitionId: string, def: DefinitionInput) {
+    const current = await this.prisma.medicationDefinition.findUniqueOrThrow({ where: { id: definitionId }, include: { ingredients: true } });
+    const wanted = (await this.resolveIngredients(def.ingredients, false)) ?? [];
+    const sameDose = wanted.every((w) => {
+      const c = current.ingredients.find((i) => i.activeIngredientId === w.activeIngredientId);
+      return c && (w.concentrationValue ?? null) === (c.concentrationValue === null ? null : Number(c.concentrationValue)) && (w.concentrationUnit ?? null) === c.concentrationUnit;
+    });
+    const sameName = !def.name?.trim() || def.name.trim() === current.name;
+    if (!sameName || !sameDose) {
+      throw refuse('NO_CHANGE', 'Ese cambio no se guarda: el nombre y la dosis por ingrediente no cambian el medicamento. Cambia la concentración, la forma, la vía o los ingredientes');
+    }
+  }
+
   private async resolveDefinition(input: LinkInput): Promise<string> {
     const hasId = input?.definitionId !== undefined;
     const hasDefinition = input?.definition !== undefined;
@@ -168,6 +186,7 @@ export class ProductMedicationLinkService {
     if (!ROUTES.includes(def.route)) throw invalid('route', 'La vía de administración no es válida');
     const strength = typeof def.strength === 'string' ? def.strength.trim() : '';
     if (!strength) throw invalid('strength', 'Escribe la concentración');
+    if (def.name !== undefined && typeof def.name !== 'string') throw invalid('name', 'El nombre debe ser texto');
     const ingredients = await this.resolveIngredients(def.ingredients);
     const name = def.name?.trim() || (await this.generatedName(ingredients, def.form));
     return findOrCreateMedicationDefinition(this.prisma as never, { name, form: def.form, route: def.route, strength, ingredients });
@@ -200,6 +219,9 @@ export class ProductMedicationLinkService {
         throw invalid('ingredients', 'La concentración debe ser un número mayor que cero');
       }
       ingredients.push({ activeIngredientId, concentrationValue: raw.concentrationValue, concentrationUnit: raw.concentrationUnit?.trim() || undefined });
+    }
+    if (new Set(ingredients.map((i) => i.activeIngredientId)).size !== ingredients.length) {
+      throw invalid('ingredients', 'Un ingrediente activo está repetido');
     }
     return ingredients;
   }
