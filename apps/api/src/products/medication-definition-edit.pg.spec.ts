@@ -104,3 +104,76 @@ describe('ProductMedicationLinkService.relink', () => {
     });
   });
 });
+
+describe('review fixes', () => {
+  test('the same ingredient twice is a 400, not a 500', async () => {
+    const name = `Dup-${unique()}`;
+    const product = await newProduct();
+    assert({
+      given: 'an ingredient listed twice (different case)',
+      should: 'answer 400 DEFINITION_INVALID on ingredients, on link and on match',
+      actual: [
+        await failure(service.link(product.id, { definition: { form: 'TABLET', route: 'ORAL', strength: '1 mg', ingredients: [{ name }, { name: name.toUpperCase() }] } })),
+        await failure(service.matchDefinition({ form: 'TABLET', route: 'ORAL', strength: '1 mg', ingredients: [{ name }, { name: name.toUpperCase() }] })),
+      ],
+      expected: [[400, 'DEFINITION_INVALID', 'ingredients', undefined], [400, 'DEFINITION_INVALID', 'ingredients', undefined]],
+    });
+  });
+
+  test('a name that is not text is a 400, not a 500', async () => {
+    assert({
+      given: 'name: 5',
+      should: 'answer 400 DEFINITION_INVALID on name',
+      actual: await failure(service.link((await newProduct()).id, { definition: { ...def(`N-${unique()}`).definition, name: 5 as never } })),
+      expected: [400, 'DEFINITION_INVALID', 'name', undefined],
+    });
+  });
+
+  test('a repeated q gives no results, not a 500', async () => {
+    assert({
+      given: 'q sent twice (an array)',
+      should: 'return an empty list',
+      actual: await service.searchDefinitions(['a', 'b'] as never),
+      expected: [],
+    });
+  });
+
+  test('relink re-derives a derived presentación but keeps a manual one; an archived product is refused', async () => {
+    const derived = await newProduct({ quantity: 20 });
+    await service.link(derived.id, def(`P-${unique()}`));
+    const manual = await newProduct({ quantity: 20, presentation: 'Mi caja' });
+    await service.link(manual.id, def(`Q-${unique()}`));
+    const target = await service.link((await newProduct()).id, def(`R-${unique()}`, '250 mg', 'CAPSULE'));
+
+    await service.relink(derived.id, { definitionId: target.definitionId });
+    await service.relink(manual.id, { definitionId: target.definitionId });
+    const [d, m] = await Promise.all([derived.id, manual.id].map((id) => prisma.product.findUniqueOrThrow({ where: { id } })));
+    const archived = await newProduct();
+    await service.link(archived.id, def(`S-${unique()}`));
+    await prisma.product.update({ where: { id: archived.id }, data: { isDiscontinued: true } });
+
+    assert({
+      given: 'a product with a derived presentación, one with a manual one, and an archived one',
+      should: 'follow the new capsule, keep "Mi caja", and refuse the archived',
+      actual: [d.presentation?.startsWith('Cápsula'), m.presentation, await failure(service.relink(archived.id, { definitionId: target.definitionId }))],
+      expected: [true, 'Mi caja', [400, 'PRODUCT_ARCHIVED', undefined, undefined]],
+    });
+  });
+
+  test('relink with a body that resolves to the current definition: identical is fine, a lost name or concentration edit is NO_CHANGE', async () => {
+    const ingredient = `Zeta-${unique()}`;
+    const product = await newProduct();
+    await service.link(product.id, def(ingredient));
+
+    const same = await service.relink(product.id, def(ingredient));
+    const renamed = await failure(service.relink(product.id, { definition: { ...def(ingredient).definition, name: 'Otro nombre' } }));
+    const dose = await failure(service.relink(product.id, { definition: { ...def(ingredient).definition, ingredients: [{ name: ingredient, concentrationValue: 650, concentrationUnit: 'mg' }] } }));
+
+    assert({
+      given: 'the same medicine sent again, with another name, and with another concentration',
+      should: 'accept the identical one and refuse the other two with NO_CHANGE',
+      actual: [!!same.definitionId, renamed, dose],
+      expected: [true, [400, 'NO_CHANGE', undefined, undefined], [400, 'NO_CHANGE', undefined, undefined]],
+    });
+  });
+});

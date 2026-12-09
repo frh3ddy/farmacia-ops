@@ -41,7 +41,14 @@ export async function findMatchingDefinitionId(
 ): Promise<string | null> {
   const wanted = [...input.ingredientIds].sort();
   const candidates = await prisma.medicationDefinition.findMany({
-    where: { form: input.form, route: input.route },
+    // The ingredient set is narrowed in SQL (every ingredient is one of the wanted, each wanted is present),
+    // so only same-set definitions are loaded; just the strength spacing is compared here.
+    where: {
+      form: input.form,
+      route: input.route,
+      ingredients: { every: { activeIngredientId: { in: wanted } } },
+      AND: wanted.map((id) => ({ ingredients: { some: { activeIngredientId: id } } })),
+    },
     include: { ingredients: { select: { activeIngredientId: true } } },
   });
   for (const candidate of candidates) {
