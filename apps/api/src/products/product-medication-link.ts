@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { AdministrationRoute, PharmaceuticalForm } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { deriveName, derivePresentation, type Substance } from './derived-naming';
+import { MedicationSuggestionService } from './medication-suggestion';
 import { findMatchingDefinitionId, findOrCreateActiveIngredient, findOrCreateMedicationDefinition } from './medication-definition';
 
 type IngredientInput = { name?: string; activeIngredientId?: string; concentrationValue?: number; concentrationUnit?: string };
@@ -24,7 +25,12 @@ const invalid = (field: string, message: string) => refuse('DEFINITION_INVALID',
  */
 @Injectable()
 export class ProductMedicationLinkService {
-  constructor(private readonly prisma: PrismaService) {}
+  /** The read-only "Detectado del nombre" suggestions; kept here so the controller's constructor stays as it is. */
+  readonly suggestions: MedicationSuggestionService;
+
+  constructor(private readonly prisma: PrismaService) {
+    this.suggestions = new MedicationSuggestionService(prisma);
+  }
 
   options() {
     return { forms: FORMS as string[], routes: ROUTES as string[] };

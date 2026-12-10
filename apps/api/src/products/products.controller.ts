@@ -289,6 +289,18 @@ export class ProductsController {
   }
 
   /**
+   * "Detectado del nombre" for a name being typed: the cutover's parser, read-only (writes nothing).
+   * POST /products/parse-name  { name }  ->  { data: { suggestion: { source, ingredients: [{ name, concentrationValue, concentrationUnit, order }],
+   *   form, route (enum values, as /medication-options), formOptions, routeOptions, concentrationOptions, presentation, brand, confidence } | null } }
+   * null when it cannot tell. Roles: OWNER, MANAGER.
+   */
+  @Post('parse-name')
+  @Roles('OWNER', 'MANAGER')
+  parseName(@Body() body: { name?: string }) {
+    return { success: true, data: this.productMedicationLinkService.suggestions.fromName(body?.name as string) };
+  }
+
+  /**
    * The allowed pharmaceutical forms and administration routes (schema enum values).
    * GET /products/medication-options  ->  { forms: string[], routes: string[] }
    * NOTE: Must be BEFORE @Get(':id') so "medication-options" is not captured as an id param.
@@ -620,6 +632,18 @@ export class ProductsController {
   @Roles('OWNER')
   async relinkMedication(@Param('id') id: string, @Body() body: LinkInput) {
     return { success: true, data: await this.productMedicationLinkService.relink(id, body ?? {}) };
+  }
+
+  /**
+   * The same suggestion for a product with no definition, from its Square variation's curated
+   * medicine data when it has one, else from its current name.
+   * GET /products/:id/medication-suggestion
+   * Roles: OWNER. 400 ALREADY_A_MEDICATION {definitionId}; 404 unknown product.
+   */
+  @Get(':id/medication-suggestion')
+  @Roles('OWNER')
+  async medicationSuggestion(@Param('id') id: string) {
+    return { success: true, data: await this.productMedicationLinkService.suggestions.forProduct(id) };
   }
 
   /**
