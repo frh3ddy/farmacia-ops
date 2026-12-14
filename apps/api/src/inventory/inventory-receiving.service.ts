@@ -158,6 +158,15 @@ export class InventoryReceivingService {
         this.logger.log(`[RECEIVING] Duplicate clientRequestId ${input.clientRequestId} — returning existing receiving ${existing.receiving.id}`);
         return existing;
       }
+      // Undone since: the dedup row went with the receiving, so a late duplicate of the
+      // original POST must not bring the stock back.
+      const undone = await this.prisma.auditLog.findFirst({
+        where: { action: 'REVERSE_RECEIVING', details: { path: ['clientRequestId'], equals: input.clientRequestId } },
+        select: { id: true },
+      });
+      if (undone) {
+        throw new ConflictException({ code: 'RECEIVING_REVERSED', message: 'Esta recepción ya se deshizo; no se registró de nuevo.' });
+      }
     }
 
     try {
@@ -664,6 +673,7 @@ export class InventoryReceivingService {
             receivedAt: receiving.receivedAt.toISOString(),
             supplierId: receiving.supplierId,
             invoiceNumber: receiving.invoiceNumber,
+            clientRequestId: receiving.clientRequestId,
             batchId: batch.id,
           },
         },
