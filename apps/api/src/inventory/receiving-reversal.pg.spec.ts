@@ -166,4 +166,20 @@ describe('InventoryReceivingService.reverseReceiving', () => {
       expected: ['forbidden', true],
     });
   });
+
+  test('the original receive replayed after the undo', async () => {
+    const { id: locationId } = await prisma.location.create({ data: { squareId: `SQ-${uid()}`, name: 'Lolita' } });
+    await prisma.cutoverLock.create({ data: { locationId, cutoverDate: new Date('2026-09-01') } });
+    const { id: productId } = await prisma.product.create({ data: { name: `Dolprin ${uid()}` } });
+    const input = { locationId, productId, quantity: 10, unitCost: 62.67, clientRequestId: `req-${uid()}` };
+    const first = await service.receiveInventory(input);
+    await service.reverseReceiving(first.receiving.id, undefined);
+
+    assert({
+      given: 'a queued duplicate of the receive POST that arrives after Deshacer',
+      should: 'refuse with RECEIVING_REVERSED and not bring the stock back',
+      actual: [await refused(service.receiveInventory(input)), await prisma.inventoryReceiving.count({ where: { productId } }), await prisma.inventory.count({ where: { productId } })],
+      expected: [{ status: 409, code: 'RECEIVING_REVERSED' }, 0, 0],
+    });
+  });
 });
