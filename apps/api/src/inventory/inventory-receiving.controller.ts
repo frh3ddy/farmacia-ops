@@ -289,6 +289,21 @@ export class InventoryReceivingController {
   }
 
   // --------------------------------------------------------------------------
+  // Undo a receiving made a few minutes ago ("Deshacer") - OWNER, MANAGER
+  // --------------------------------------------------------------------------
+  @Post(':id/reverse')
+  @Roles('OWNER', 'MANAGER')
+  async reverseReceiving(@Param('id') id: string, @Req() req: RoleGuardedRequest) {
+    // The record's location isn't in the request for LocationGuard: the service checks it.
+    const result = await this.receivingService.reverseReceiving(id, req.employee.id, (locationId) => assertLocationAccess(req, locationId));
+    return {
+      success: true,
+      message: result.alreadyReversed ? 'La recepción ya estaba deshecha' : `Recepción deshecha${squareSyncNote(result.squareSync)}`,
+      data: { ...result, squareSync: result.squareSync && readableSync(result.squareSync) },
+    };
+  }
+
+  // --------------------------------------------------------------------------
   // Retry Square sync - OWNER only
   // --------------------------------------------------------------------------
   @Post(':id/retry-square-sync')
