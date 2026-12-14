@@ -53,6 +53,9 @@ interface ReceivingResult {
   inventoryTotal: number;
 }
 
+/** How long after it was made a receiving can still be undone. */
+const REVERSAL_WINDOW_MS = 60 * 60 * 1000;
+
 // ============================================================================
 // Service
 // ============================================================================
@@ -598,6 +601,130 @@ export class InventoryReceivingService {
       await tx.supplierCostHistory.create({ data: { ...key, unitCost: cost, effectiveAt: new Date(), source: 'MANUAL', isCurrent: true } });
     });
     this.logger.log(`[RECEIVING] Cost of receiving ${receivingId} corrected to ${unitCost}`);
+  }
+
+  // --------------------------------------------------------------------------
+  // Undo a receiving ("Deshacer") - shortly after it was made
+  // --------------------------------------------------------------------------
+  /**
+   * Removes a receiving made by mistake and its batch. Not an adjustment, so it never
+   * counts as a loss; the audit log keeps what was received. Only while nothing has been
+   * taken from the batch and within REVERSAL_WINDOW_MS. A repeat call after success
+   * answers `alreadyReversed` (an offline-queue retry). The selling price and the
+   * supplier's cost are left as they are.
+   */
+  async reverseReceiving(
+    receivingId: string,
+    reversedBy: string | undefined,
+    assertAccess?: (locationId: string) => void,
+  ) {
+    const outcome = await this.prisma.$transaction(async (tx) => {
+      const receiving = await tx.inventoryReceiving.findUnique({ where: { id: receivingId } });
+      if (!receiving) {
+        const done = await tx.auditLog.findFirst({ where: { action: 'REVERSE_RECEIVING', entityId: receivingId } });
+        if (!done) throw new NotFoundException(`Receiving ${receivingId} not found`);
+        if (done.locationId) assertAccess?.(done.locationId);
+        const d = (done.details ?? {}) as { productId?: string; quantity?: number };
+        return { receiving: null, done: { productId: d.productId ?? '', locationId: done.locationId ?? '', quantity: d.quantity ?? 0 } };
+      }
+      assertAccess?.(receiving.locationId);
+
+      if (Date.now() - receiving.receivedAt.getTime() > REVERSAL_WINDOW_MS) {
+        throw new ConflictException({
+          code: 'RECEIVING_REVERSAL_EXPIRED',
+          message: 'Ya pasó el tiempo para deshacer esta recepción. Si se registró mal, pide la corrección a soporte.',
+        });
+      }
+      // Hold the batch so a sale can't take units while it is removed.
+      await tx.$queryRaw`SELECT id FROM "Inventory" WHERE id = ${receiving.inventoryBatchId} FOR UPDATE`;
+      const batch = await tx.inventory.findUniqueOrThrow({ where: { id: receiving.inventoryBatchId } });
+      const [consumed, transferred, pieces] = await Promise.all([
+        tx.inventoryConsumption.count({ where: { inventoryId: batch.id } }),
+        tx.transferLine.count({ where: { sourceInventoryId: batch.id } }),
+        tx.inventory.count({ where: { splitFromId: batch.id } }),
+      ]);
+      if (consumed > 0 || transferred > 0 || pieces > 0 || batch.splitOut > 0 || batch.quantity !== receiving.quantity) {
+        throw new ConflictException({
+          code: 'RECEIVING_ALREADY_USED',
+          message: 'No se puede deshacer: ya se vendió, ajustó o transfirió parte de esta recepción.',
+        });
+      }
+
+      await tx.auditLog.create({
+        data: {
+          employeeId: reversedBy,
+          locationId: receiving.locationId,
+          action: 'REVERSE_RECEIVING',
+          entityType: 'InventoryReceiving',
+          entityId: receivingId,
+          details: {
+            productId: receiving.productId,
+            quantity: receiving.quantity,
+            unitCost: receiving.unitCost.toString(),
+            receivedAt: receiving.receivedAt.toISOString(),
+            supplierId: receiving.supplierId,
+            invoiceNumber: receiving.invoiceNumber,
+            batchId: batch.id,
+          },
+        },
+      });
+      await tx.inventoryReceiving.delete({ where: { id: receivingId } });
+      await tx.inventory.delete({ where: { id: batch.id } });
+      return { receiving, done: null };
+    });
+
+    const { receiving, done } = outcome;
+    const subject = receiving ?? done!;
+    const inventoryTotal = await this.prisma.inventory.aggregate({
+      where: { productId: subject.productId, locationId: subject.locationId, quantity: { gt: 0 } },
+      _sum: { quantity: true },
+    });
+    // Square only gets the decrease if it ever got the receiving.
+    const squareSync = receiving?.squareSynced
+      ? await this.syncReversalToSquare(receiving.id, receiving.locationId, receiving.productId, receiving.quantity)
+      : undefined;
+    this.logger.log(`[RECEIVING] ${receiving ? 'Reversed' : 'Already reversed'} receiving ${receivingId}`);
+    return {
+      receivingId,
+      productId: subject.productId,
+      locationId: subject.locationId,
+      quantity: subject.quantity,
+      alreadyReversed: !receiving,
+      inventoryTotal: inventoryTotal._sum.quantity || 0,
+      squareSync,
+    };
+  }
+
+  /** The stock the receiving added in Square, taken back out. */
+  private async syncReversalToSquare(receivingId: string, locationId: string, productId: string, quantity: number) {
+    try {
+      const client = this.getSquareClient();
+      if (!client) return { synced: false, error: 'Square client not configured' };
+      const location = await this.prisma.location.findUnique({ where: { id: locationId }, select: { squareId: true } });
+      if (!location?.squareId) return { synced: false, error: 'Location not linked to Square' };
+      const catalogObjectId = await findSquareVariationId(this.prisma, productId, locationId);
+      if (!catalogObjectId) return { synced: false, error: 'Product not mapped to Square catalog' };
+      return await sendInventoryChanges(client, {
+        idempotencyKey: `reverse-${receivingId}`,
+        changes: [{
+          type: 'ADJUSTMENT',
+          adjustment: {
+            catalogObjectId,
+            fromLocationId: location.squareId,
+            toLocationId: location.squareId,
+            quantity: quantity.toString(),
+            fromState: 'IN_STOCK',
+            toState: 'NONE',
+            occurredAt: new Date().toISOString(),
+            referenceId: `reverse-receiving-${receivingId}`,
+          },
+        }],
+      }, this.logger, 'receiving reversal');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error(`[SQUARE_SYNC] Failed to sync receiving reversal to Square: ${message}`);
+      return { synced: false, error: message };
+    }
   }
 
   // --------------------------------------------------------------------------
