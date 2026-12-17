@@ -68,14 +68,14 @@ describe('stockAlert on product rows', () => {
       should: 'alert only the regular sellers out or under their cover, out ranked by its rate and low by rate over stock, and the paused one only as paused',
       actual: rows.map((r) => r.stockAlert),
       expected: [
-        { level: 'out', priority: 1, paused: false, pauseReason: null, zeroSince: '2026-11-10T06:00:00.000Z', rate: 1, lastSoldAt: null },
-        { level: 'out', priority: 0.1, paused: false, pauseReason: null, zeroSince: null, rate: 0.1, lastSoldAt: null },
-        { level: 'none', priority: 0, paused: false, pauseReason: null, zeroSince: null, rate: null, lastSoldAt: null },
-        { level: 'low', priority: 0.2, paused: false, pauseReason: null, zeroSince: null, rate: 1, lastSoldAt: null },
-        { level: 'none', priority: 0, paused: false, pauseReason: null, zeroSince: null, rate: 30 / 90, lastSoldAt: null },
-        { level: 'none', priority: 0, paused: false, pauseReason: null, zeroSince: null, rate: 3 / 90, lastSoldAt: null },
-        { level: 'none', priority: 0, paused: false, pauseReason: null, zeroSince: null, rate: 1, lastSoldAt: null },
-        { level: 'none', priority: 0, paused: true, pauseReason: 'SUPPLIER_UNAVAILABLE', zeroSince: null, rate: 1, lastSoldAt: null },
+        { level: 'out', priority: 1, paused: false, pauseReason: null, zeroSince: '2026-11-10T06:00:00.000Z', rate: 1, lastSoldAt: null , typicalOnHand: 20 },
+        { level: 'out', priority: 0.1, paused: false, pauseReason: null, zeroSince: null, rate: 0.1, lastSoldAt: null , typicalOnHand: 2 },
+        { level: 'none', priority: 0, paused: false, pauseReason: null, zeroSince: null, rate: null, lastSoldAt: null , typicalOnHand: null },
+        { level: 'low', priority: 0.2, paused: false, pauseReason: null, zeroSince: null, rate: 1, lastSoldAt: null , typicalOnHand: 20 },
+        { level: 'none', priority: 0, paused: false, pauseReason: null, zeroSince: null, rate: 30 / 90, lastSoldAt: null , typicalOnHand: 1 },
+        { level: 'none', priority: 0, paused: false, pauseReason: null, zeroSince: null, rate: 3 / 90, lastSoldAt: null , typicalOnHand: 2 },
+        { level: 'none', priority: 0, paused: false, pauseReason: null, zeroSince: null, rate: 1, lastSoldAt: null , typicalOnHand: 20 },
+        { level: 'none', priority: 0, paused: true, pauseReason: 'SUPPLIER_UNAVAILABLE', zeroSince: null, rate: 1, lastSoldAt: null , typicalOnHand: 20 },
       ],
     });
   });
@@ -88,7 +88,7 @@ describe('stockAlert on product rows', () => {
       given: 'a paused product\'s detail at its store, and the same product without a store',
       should: 'carry its alert at the store, and none without one',
       actual: [(await products.getProduct(s.pausedInStock, s.locationId)).data.stockAlert, (await products.getProduct(s.pausedInStock)).data.stockAlert],
-      expected: [{ level: 'none', priority: 0, paused: true, pauseReason: 'SLOW_MOVER', zeroSince: null, rate: 1, lastSoldAt: null }, null],
+      expected: [{ level: 'none', priority: 0, paused: true, pauseReason: 'SLOW_MOVER', zeroSince: null, rate: 1, lastSoldAt: null, typicalOnHand: 20 }, null],
     });
   });
 });
