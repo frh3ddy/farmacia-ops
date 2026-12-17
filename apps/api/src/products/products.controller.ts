@@ -81,6 +81,22 @@ const imageFileFilter: MulterOptions['fileFilter'] = (_req, file, cb) => {
 };
 
 
+/** The board's facet params. A cashier never sees suppliers: asking for one is refused. */
+function facetSelection(req: GuardedRequest, locationId: string | undefined, q: Record<string, unknown> | undefined) {
+  const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+  const attr = q?.attr;
+  const supplierId = text(q?.supplierId);
+  if (supplierId && isCashierAt(req, locationId)) {
+    throw new HttpException({ success: false, code: 'SUPPLIER_FORBIDDEN', message: 'No tienes acceso a filtrar por proveedor' }, HttpStatus.FORBIDDEN);
+  }
+  return {
+    categoryId: text(q?.categoryId),
+    subcategoryId: text(q?.subcategoryId),
+    supplierId,
+    attrs: (Array.isArray(attr) ? attr : [attr]).filter((a): a is string => typeof a === 'string' && !!a),
+  };
+}
+
 @Controller('products')
 @UseGuards(AuthGuard, LocationGuard)
 export class ProductsController {
@@ -395,10 +411,12 @@ export class ProductsController {
     @Query('exact') exact: string,
     @Req() req: GuardedRequest,
     @Query('filter') filter?: string,
+    @Query() facetQuery?: Record<string, unknown>,
   ) {
     // Use query param or current location
     const targetLocationId = locationId || req.currentLocation?.locationId;
     const narrowing = await this.listNarrowing(req, targetLocationId, filter?.trim());
+    const facets = facetSelection(req, targetLocationId, facetQuery);
 
     // Parse pagination params with sensible defaults
     const page = Math.max(1, parseInt(pageStr, 10) || 1);
@@ -410,8 +428,34 @@ export class ProductsController {
       search: search?.trim() || undefined,
       exact: exact === 'true',
       ...narrowing,
+      ...facets,
     });
     return isCashierAt(req, targetLocationId) ? { ...result, data: result.data.map(withoutCosts) } : result;
+  }
+
+  /**
+   * The Productos board's filter sheet: categories (with subcategories), suppliers and attribute
+   * values with counts at the store, honoring search, filter and every other facet's selection.
+   * GET /products/facets?locationId=&search=&filter=&categoryId=&subcategoryId=&supplierId=&attr=Key:Value
+   * NOTE: Must be BEFORE @Get(':id') so "facets" is not captured as an id param.
+   */
+  @Get('facets')
+  @Roles('OWNER', 'MANAGER', 'ACCOUNTANT', 'CASHIER')
+  async getFacets(
+    @Query('locationId') locationId: string,
+    @Query('search') search: string,
+    @Query('filter') filter: string,
+    @Query() facetQuery: Record<string, unknown>,
+    @Req() req: GuardedRequest,
+  ) {
+    const targetLocationId = locationId || req.currentLocation?.locationId;
+    const narrowing = await this.listNarrowing(req, targetLocationId, filter?.trim());
+    if (narrowing.archived) return { success: true, data: { categories: [], suppliers: [], attributes: [] } };
+    return this.productsService.getFacets(
+      targetLocationId,
+      { search: typeof search === 'string' ? search.trim() || undefined : undefined, ...narrowing, ...facetSelection(req, targetLocationId, facetQuery) },
+      !isCashierAt(req, targetLocationId),
+    );
   }
 
   /**

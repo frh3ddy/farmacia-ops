@@ -13,6 +13,7 @@ import { normalizeSearchAliases } from './catalog-search';
 import { findSearchMatchIds, sortByIdOrder } from './product-search';
 import { productsWithoutCostSql, type ProductWithoutCost } from './products-without-cost';
 import { soldAt } from './catalog-product-view';
+import { countFacets, hasFacets, matchesFacets, type FacetRow, type FacetSelection } from './product-facets';
 import { nextSyncCursor, parseSyncCursor } from './product-sync-cursor';
 import { businessDay, expiryDayStart, parseBusinessDate } from '../inventory/business-date';
 
@@ -293,9 +294,11 @@ export interface StockAlert {
   /** Units sold a day over the nightly stats' window (0 with no sales there); null without stats. */
   rate: number | null;
   lastSoldAt: string | null;
+  /** What the store normally has on hand (the stats' typical stock the low rule compares with); null without stats. */
+  typicalOnHand: number | null;
 }
 
-const NO_ALERT: StockAlert = { level: 'none', priority: 0, paused: false, pauseReason: null, zeroSince: null, rate: null, lastSoldAt: null };
+const NO_ALERT: StockAlert = { level: 'none', priority: 0, paused: false, pauseReason: null, zeroSince: null, rate: null, lastSoldAt: null, typicalOnHand: null };
 
 /**
  * Each product's stock alert at a store. One the store's catalog leaves out
@@ -310,7 +313,7 @@ async function stockAlerts(prisma: PrismaService, locationId: string, ids: strin
   if (!ids.length) return new Map();
   const today = parseBusinessDate(businessDay(now), 'start');
   const rows = await prisma.$queryRaw<
-    Array<{ id: string; level: StockAlert['level']; priority: number; paused: boolean; pause_reason: string | null; zero_since: Date | null; rate: number | null; last_sold_at: Date | null }>
+    Array<{ id: string; level: StockAlert['level']; priority: number; paused: boolean; pause_reason: string | null; zero_since: Date | null; rate: number | null; last_sold_at: Date | null ; typical: number | null }>
   >(Prisma.sql`
     WITH catalog AS (${catalogRowsSql(locationId, now)}),
     sold_today AS (
@@ -320,14 +323,14 @@ async function stockAlerts(prisma: PrismaService, locationId: string, ids: strin
          AND i.quantity > 0 AND i."productId" IN (${Prisma.join(ids)})
        GROUP BY 1
     )
-    SELECT c.id, level, priority, paused, pause_reason, zero_since, rate, GREATEST(c.last_sold_at, t.at) AS last_sold_at
+    SELECT c.id, level, priority, paused, pause_reason, zero_since, rate, GREATEST(c.last_sold_at, t.at) AS last_sold_at, typical
       FROM catalog c LEFT JOIN sold_today t ON t."productId" = c.id
      WHERE c.id IN (${Prisma.join(ids)})
   `);
   return new Map(
     rows.map((r) => [
       r.id,
-      { level: r.level, priority: r.priority, paused: r.paused, pauseReason: r.pause_reason, zeroSince: r.zero_since?.toISOString() ?? null, rate: r.rate, lastSoldAt: r.last_sold_at?.toISOString() ?? null },
+      { level: r.level, priority: r.priority, paused: r.paused, pauseReason: r.pause_reason, zeroSince: r.zero_since?.toISOString() ?? null, rate: r.rate, lastSoldAt: r.last_sold_at?.toISOString() ?? null, typicalOnHand: r.typical ?? null },
     ]),
   );
 }
@@ -1785,6 +1788,11 @@ export class ProductsService {
       onlyIds?: string[];
       /** The archived products instead of the listed ones (#21); no search or chip applies. */
       archived?: boolean;
+      /** The board's category / subcategory / supplier / attribute selection, ANDed with the rest. */
+      categoryId?: string;
+      subcategoryId?: string;
+      supplierId?: string;
+      attrs?: string[];
     },
   ) {
     const page = options?.page ?? 1;
@@ -1854,6 +1862,14 @@ export class ProductsService {
       rankedIds = rankedIds ? rankedIds.filter((id) => keep.has(id)) : narrowIds;
     }
 
+    // The board's facets keep the products that satisfy them, in the order the list already has.
+    const selection: FacetSelection = { categoryId: options?.categoryId, subcategoryId: options?.subcategoryId, supplierId: options?.supplierId, attrs: options?.attrs };
+    if (!exact && !archived && hasFacets(selection)) {
+      const rows = await this.facetRows(locationId, rankedIds);
+      const kept = rows.filter((r) => matchesFacets(r, selection)).map((r) => r.id);
+      rankedIds = kept;
+    }
+
     if (rankedIds) {
       where = { id: { in: rankedIds.slice(skip, skip + limit) } };
     }
@@ -1913,6 +1929,76 @@ export class ProductsService {
       hasMore: page < totalPages,
       // Barcode scanner hint: true if exact SKU matched, false if fell back to contains
       exactMatch,
+    };
+  }
+
+  /** The listed products at a store (newest first, or just `within`, in that order) with what the facets read. */
+  private async facetRows(locationId: string | undefined, within: string[] | null): Promise<FacetRow[]> {
+    const rows = await this.prisma.product.findMany({
+      where: { AND: [within ? { id: { in: within } } : {}, soldAt(locationId), { isDiscontinued: false }] },
+      select: {
+        id: true,
+        categoryId: true,
+        category: { select: { parentId: true } },
+        suppliers: { select: { supplierId: true } },
+        attributes: { select: { key: true, value: true } },
+      },
+      orderBy: within ? undefined : [{ createdAt: 'desc' }, { id: 'asc' }],
+    });
+    const mapped = rows.map((r) => ({
+      id: r.id,
+      categoryId: r.categoryId,
+      parentId: r.category?.parentId ?? null,
+      supplierIds: r.suppliers.map((x) => x.supplierId),
+      attributes: r.attributes,
+    }));
+    if (!within) return mapped;
+    const at = new Map(within.map((id, i) => [id, i]));
+    return mapped.sort((a, b) => at.get(a.id)! - at.get(b.id)!);
+  }
+
+  /**
+   * The filter sheet's options at a store: categories (with subcategories), suppliers and attribute
+   * values, each counted among the products that satisfy the search, the chip and every OTHER facet's
+   * selection, so choosing one never hides its siblings. Suppliers only when the caller may see them.
+   */
+  async getFacets(
+    locationId: string | undefined,
+    options: { search?: string; filter?: ProductListFilter; onlyIds?: string[] } & FacetSelection,
+    includeSuppliers: boolean,
+  ) {
+    let within: string[] | null = options.search ? await this.findSearchMatchIds(options.search, locationId) : null;
+    const narrow = await this.findNarrowingIds(locationId, options.filter, options.onlyIds);
+    if (narrow) {
+      const keep = new Set(narrow);
+      within = within ? within.filter((id) => keep.has(id)) : narrow;
+    }
+    const rows = await this.facetRows(locationId, within);
+    const counts = countFacets(rows, options);
+
+    const [categories, suppliers] = await Promise.all([
+      this.prisma.category.findMany({ where: { OR: [{ id: { in: [...counts.categories.keys()] } }, { parentId: { in: [...counts.categories.keys()] } }] }, select: { id: true, name: true } }),
+      includeSuppliers && counts.suppliers.size
+        ? this.prisma.supplier.findMany({ where: { id: { in: [...counts.suppliers.keys()] } }, select: { id: true, name: true } })
+        : Promise.resolve([]),
+    ]);
+    const nameOf = new Map([...categories, ...suppliers].map((x) => [x.id, x.name]));
+    const byName = <T extends { name: string }>(a: T, b: T) => a.name.localeCompare(b.name);
+
+    return {
+      success: true,
+      data: {
+        categories: [...counts.categories]
+          .map(([id, c]) => ({
+            id,
+            name: nameOf.get(id) ?? '',
+            count: c.count,
+            subcategories: [...c.subcategories].map(([subId, count]) => ({ id: subId, name: nameOf.get(subId) ?? '', count })).sort(byName),
+          }))
+          .sort(byName),
+        ...(includeSuppliers && { suppliers: [...counts.suppliers].map(([id, count]) => ({ id, name: nameOf.get(id) ?? '', count })).sort(byName) }),
+        attributes: counts.attributes,
+      },
     };
   }
 
