@@ -1,4 +1,4 @@
-import { Controller, Get, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Query, Req, UseGuards } from '@nestjs/common';
 import { AuthGuard, LocationGuard, Roles, RoleGuardedRequest, assertActingAtOwnStore } from '../auth/guards/auth.guard';
 import { StockCountService } from './stock-count.service';
 
@@ -14,5 +14,15 @@ export class InventoryLotsController {
     const store = locationId || req.currentLocation.locationId;
     assertActingAtOwnStore(req, store);
     return { success: true, data: await this.counts.lots(productId, store) };
+  }
+
+  /** Add, change or clear one lot's caducidad: { expiryDate: "yyyy-MM-dd" | null }. */
+  @Patch(':batchId')
+  @Roles('OWNER', 'MANAGER')
+  async setExpiry(@Param('batchId') batchId: string, @Body() body: { expiryDate?: string | null }, @Req() req: RoleGuardedRequest) {
+    return {
+      success: true,
+      data: await this.counts.setLotExpiry(batchId, body?.expiryDate as string | null, req.employee.id, (locationId) => assertActingAtOwnStore(req, locationId)),
+    };
   }
 }

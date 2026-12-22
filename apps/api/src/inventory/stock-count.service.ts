@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { InventoryAdjustmentService, assertNoteLengths } from './inventory-adjustment.service';
-import { parseBusinessDate } from './business-date';
+import { businessDay, daysUntilExpiry, parseBusinessDate } from './business-date';
 
 /** A lot as the app sends it: caducidad as a calendar day, lote (optional) as printed. */
 export interface CountLotInput {
@@ -320,6 +320,49 @@ export class StockCountService {
    */
   lots(productId: string, locationId: string) {
     return this.lotsIn(this.prisma, productId, locationId);
+  }
+
+  /**
+   * Adds, changes or clears the caducidad of one existing lot (an Inventory batch).
+   * Quantity, cost and the receiving's own record are untouched; the audit log keeps the old date.
+   * `expiryDate` is a calendar day "yyyy-MM-dd", or null to clear it; anything else is a 400.
+   */
+  async setLotExpiry(batchId: string, expiryDate: string | null, changedBy?: string, assertAccess?: (locationId: string) => void) {
+    const next = expiryDate === null ? null : typeof expiryDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(expiryDate) ? parseBusinessDate(expiryDate) : undefined;
+    if (next === undefined || (next && businessDay(next) !== expiryDate)) { // the round trip also catches 2027-02-31
+      throw new BadRequestException({ success: false, code: 'INVALID_EXPIRY_DATE', message: 'La caducidad debe ser una fecha AAAA-MM-DD, o null para quitarla' });
+    }
+    const batch = await this.prisma.inventory.findUnique({ where: { id: batchId } });
+    if (!batch) throw new NotFoundException({ success: false, code: 'BATCH_NOT_FOUND', message: 'No se encontró ese lote' });
+    assertAccess?.(batch.locationId);
+
+    const was = batch.expiryDate ? businessDay(batch.expiryDate) : null;
+    if (was !== (next ? businessDay(next) : null)) {
+      await this.prisma.$transaction([
+        this.prisma.inventory.update({ where: { id: batchId }, data: { expiryDate: next } }),
+        this.prisma.auditLog.create({
+          data: {
+            employeeId: changedBy,
+            locationId: batch.locationId,
+            action: 'SET_LOT_EXPIRY',
+            entityType: 'Inventory',
+            entityId: batchId,
+            details: { productId: batch.productId, oldExpiryDate: was, newExpiryDate: next ? businessDay(next) : null },
+          },
+        }),
+      ]);
+    }
+    const days = next ? daysUntilExpiry(next) : null;
+    return {
+      batchId,
+      productId: batch.productId,
+      locationId: batch.locationId,
+      quantity: batch.quantity,
+      expiryDate: next ? businessDay(next) : null,
+      batchNumber: batch.lotNumber,
+      daysUntilExpiry: days,
+      isExpired: days !== null && days <= 0,
+    };
   }
 
   private lotsIn(db: Prisma.TransactionClient | PrismaService, productId: string, locationId: string) {
