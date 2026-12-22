@@ -1882,7 +1882,7 @@ export class ProductsService {
       this.prisma.product.findMany({
         where,
         include: includeBlock,
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
         // The page was already sliced out of rankedIds above.
         skip: rankedIds ? 0 : skip,
         take: limit,
