@@ -11,7 +11,7 @@ function routes(role: string) {
   const centro = { locationId: 'centro', role, isActive: true };
   const req = { currentLocation: centro, accessibleLocations: [centro] } as any; // fixture: only the fields the controller reads
   const list = (q: Record<string, unknown>) => controller.getProducts('centro', '1', '50', '', '', req, undefined, q);
-  const facets = (q: Record<string, unknown>) => controller.getFacets('centro', 'para', '', q, req);
+  const facets = (q: Record<string, unknown>, filter = '') => controller.getFacets('centro', 'para', filter, q, req);
   const statusOf = (p: Promise<unknown>) => p.then(() => 200, (e: any) => e.getStatus());
   const codeOf = (p: Promise<unknown>) => p.then(() => null, (e: any) => e.getResponse().code);
   return { service, list, facets, statusOf, codeOf };
@@ -48,6 +48,18 @@ describe('the board facets on the product routes', () => {
       should: 'refuse the supplier filter with 403 SUPPLIER_FORBIDDEN and ask the service to leave suppliers out',
       actual: [refused, (service.getFacets.mock.calls as any[])[0][2]],
       expected: [[403, 'SUPPLIER_FORBIDDEN'], false],
+    });
+  });
+
+  test('a cashier and the cost chips', async () => {
+    const { service, facets, statusOf } = routes('CASHIER');
+    const refused = [await statusOf(facets({}, 'lowMargin')), await statusOf(facets({}, 'atRisk'))];
+
+    assert({
+      given: 'a cashier asking for the facets under the margin chip and the at-risk chip',
+      should: 'refuse both with 403, as the list does, and never reach the service',
+      actual: [refused, service.getFacets.mock.calls.length],
+      expected: [[403, 403], 0],
     });
   });
 });
