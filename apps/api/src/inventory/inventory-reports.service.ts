@@ -1180,6 +1180,8 @@ export class InventoryReportsService {
       receivedAt: batch.receivedAt,
       ageDays,
       source: batch.source,
+      // The lot's own caducidad (PATCH /inventory/lots/:batchId edits this, not receiving.expiryDate)
+      expiryDate: batch.expiryDate,
 
       // Original quantity tracking
       originalQuantity,
