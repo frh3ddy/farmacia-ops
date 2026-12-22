@@ -422,3 +422,22 @@ describe('InventoryReportsService Resultados labels and custom amounts (#17, #18
     });
   });
 });
+
+describe('InventoryReportsService.getBatchDetail', () => {
+  test("a lot's own caducidad", async () => {
+    const reports = new InventoryReportsService(prisma);
+    const { id: locationId } = await prisma.location.create({ data: { squareId: `SQ-${Math.random()}`, name: 'Centro' } });
+    const { id: productId } = await prisma.product.create({ data: { name: `P-${Math.random()}` } });
+    const batch = await prisma.inventory.create({
+      data: { locationId, productId, quantity: 3, receivedAt: new Date('2026-11-01T12:00:00Z'), unitCost: 10, expiryDate: new Date('2027-03-15T18:00:00Z') },
+    });
+    const detail = await reports.getBatchDetail(batch.id);
+
+    assert({
+      given: 'a lot that no receiving created, with a caducidad set on the lot itself',
+      should: "send that date at the top level, where the lot's edits land, next to a null receiving",
+      actual: [detail?.expiryDate?.toISOString(), detail?.receiving],
+      expected: ['2027-03-15T18:00:00.000Z', null],
+    });
+  });
+});
