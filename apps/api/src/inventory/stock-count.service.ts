@@ -4,6 +4,9 @@ import { PrismaService } from '../prisma/prisma.service';
 import { InventoryAdjustmentService, assertNoteLengths } from './inventory-adjustment.service';
 import { businessDay, daysUntilExpiry, parseBusinessDate } from './business-date';
 
+/** A caducidad worth believing: 2000 up to 15 years from today. */
+const plausibleExpiry = (d: Date) => d.getUTCFullYear() >= 2000 && d.getTime() <= Date.now() + 15 * 365.25 * 864e5;
+
 /** A lot as the app sends it: caducidad as a calendar day, lote (optional) as printed. */
 export interface CountLotInput {
   quantity: number;
@@ -325,11 +328,11 @@ export class StockCountService {
   /**
    * Adds, changes or clears the caducidad of one existing lot (an Inventory batch).
    * Quantity, cost and the receiving's own record are untouched; the audit log keeps the old date.
-   * `expiryDate` is a calendar day "yyyy-MM-dd", or null to clear it; anything else is a 400.
+   * `expiryDate` is a calendar day "yyyy-MM-dd" from 2000 to 15 years out (a typo can't make a lot never expire), or null to clear it; anything else is a 400.
    */
   async setLotExpiry(batchId: string, expiryDate: string | null, changedBy?: string, assertAccess?: (locationId: string) => void) {
     const next = expiryDate === null ? null : typeof expiryDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(expiryDate) ? parseBusinessDate(expiryDate) : undefined;
-    if (next === undefined || (next && businessDay(next) !== expiryDate)) { // the round trip also catches 2027-02-31
+    if (next === undefined || (next && (businessDay(next) !== expiryDate || !plausibleExpiry(next)))) { // the round trip also catches 2027-02-31
       throw new BadRequestException({ success: false, code: 'INVALID_EXPIRY_DATE', message: 'La caducidad debe ser una fecha AAAA-MM-DD, o null para quitarla' });
     }
     const batch = await this.prisma.inventory.findUnique({ where: { id: batchId } });
