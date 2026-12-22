@@ -114,11 +114,11 @@ describe('StockCountService.setLotExpiry', () => {
   test('values that are not a date', async () => {
     const l = await lot();
     const bad = await Promise.all(
-      ['', '2027-02-31', '2027-3-5', '2027-03-15T10:00:00Z', 'mañana', undefined, 20270315].map((v) => refused(service.setLotExpiry(l.batchId, v as any, undefined))),
+      ['', '2027-02-31', '2027-3-5', '2027-03-15T10:00:00Z', 'mañana', undefined, 20270315, '1999-12-31', '0026-03-01', '2207-03-01'].map((v) => refused(service.setLotExpiry(l.batchId, v as any, undefined))),
     );
 
     assert({
-      given: 'an empty string, an impossible day, a loose format, a timestamp, text, a missing field and a number',
+      given: 'an empty string, an impossible day, a loose format, a timestamp, text, a missing field, a number, and years before 2000 or more than 15 years out',
       should: 'refuse each with 400 INVALID_EXPIRY_DATE',
       actual: bad,
       expected: bad.map(() => ({ status: 400, code: 'INVALID_EXPIRY_DATE' })),
