@@ -538,3 +538,21 @@ describe('TransferController shipments', () => {
     });
   });
 });
+
+describe('TransferService.getShipments (Postgres)', () => {
+  test("each line's lot", async () => {
+    const { transfers } = services();
+    const productId = await productWith();
+    await prisma.inventory.updateMany({ where: { productId }, data: { expiryDate: new Date('2027-06-01T12:00:00Z'), lotNumber: 'TP4412' } });
+    const { id } = await send(transfers, [{ productId, quantity: 3 }]);
+
+    const listed = (await transfers.getShipments({})).find((s) => s.id === id)!;
+
+    assert({
+      given: 'a shipment of a lot with an expiry date and a lot number',
+      should: 'send both on its line, for the En camino screen',
+      actual: listed.transfers[0].lines.map((l: any) => l.sourceInventory),
+      expected: [{ expiryDate: new Date('2027-06-01T12:00:00Z'), lotNumber: 'TP4412' }],
+    });
+  });
+});

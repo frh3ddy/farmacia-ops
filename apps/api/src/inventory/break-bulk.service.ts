@@ -12,6 +12,8 @@ export interface BreakBulkInput {
   notes?: string;
   syncToSquare?: boolean;
   adjustedBy?: string;
+  /** A repeat with the same one answers with the first opening instead of opening again. */
+  clientRequestId?: string;
 }
 
 /**
@@ -44,30 +46,47 @@ export class BreakBulkService {
     if (!boxProduct) {
       throw new NotFoundException(`Product ${input.boxProductId} not found`);
     }
+    // Its own prefix: GET automatic lists `auto-open:` keys as opened by a sale.
+    const key = input.clientRequestId ? `manual-open:${input.clientRequestId}` : undefined;
+    // The pieces leg of an earlier copy: a repeat takes its figures from there, since the box may have been edited since.
+    const earlier = () => this.prisma.inventoryAdjustment.findUnique({ where: { clientRequestId: `${key}:in` } });
+    let first = key ? await earlier() : null;
     const link = await this.prisma.productLooseLink.findUnique({
       where: { locationId_boxProductId: { locationId: input.locationId, boxProductId: input.boxProductId } },
     });
-    if (!link) {
+    if (!link && !first) {
       const store = await this.prisma.location.findUnique({ where: { id: input.locationId }, select: { name: true } });
       throw new BadRequestException(`${boxProduct.name} no tiene suelto vinculado en ${store?.name ?? 'esta sucursal'}. Vincúlalo primero.`);
     }
-    if (!boxProduct.quantity || boxProduct.quantity <= 0) {
+    if (!first && (!boxProduct.quantity || boxProduct.quantity <= 0)) {
       throw new BadRequestException(`El producto ${input.boxProductId} no tiene definidas las piezas por caja`);
     }
 
-    const looseUnits = looseUnitsFromBoxes(input.boxQuantity, boxProduct.quantity);
-    const reason = input.reason ?? `Break bulk: ${input.boxQuantity} box(es) -> ${looseUnits} loose units`;
-    const { outResult, inResult, unitCost } = await this.prisma.$transaction((tx) =>
-      this.openBoxes(tx, { ...input, looseProductId: link.looseProductId, looseUnits, reason }),
-    );
+    const open = () => {
+      const looseProductId = first?.productId ?? link!.looseProductId;
+      const looseUnits = first?.quantity ?? looseUnitsFromBoxes(input.boxQuantity, boxProduct.quantity!);
+      const reason = input.reason ?? `Break bulk: ${input.boxQuantity} box(es) -> ${looseUnits} loose units`;
+      return this.prisma.$transaction(async (tx) => ({
+        looseProductId,
+        looseUnits,
+        ...(await this.openBoxes(tx, { ...input, looseProductId, looseUnits, reason, clientRequestId: key })),
+      }));
+    };
+    const { outResult, inResult, unitCost, looseProductId, looseUnits } = await open().catch(async (error: unknown) => {
+      // A copy sent at the same time committed first, so this one rolled back: answer with that one.
+      first = key ? await earlier() : null;
+      if (!first) throw error;
+      return open();
+    });
 
-    if (input.syncToSquare) {
+    // A repeat was already sent by the first copy.
+    if (input.syncToSquare && !first) {
       outResult.squareSync = await this.adjustments.syncCommitted(outResult.adjustment.id);
       inResult.squareSync = await this.adjustments.syncCommitted(inResult.adjustment.id);
     }
 
     this.logger.log(
-      `[BREAK_BULK] Broke ${input.boxQuantity} box(es) of ${input.boxProductId} into ${looseUnits} loose units of ${link.looseProductId} at $${unitCost.toFixed(4)}/unit`,
+      `[BREAK_BULK] Broke ${input.boxQuantity} box(es) of ${input.boxProductId} into ${looseUnits} loose units of ${looseProductId} at $${unitCost.toFixed(4)}/unit`,
     );
 
     return {

@@ -185,3 +185,19 @@ describe('InventoryReceivingController.getReceivingsByLocation paging', () => {
     });
   });
 });
+
+describe('InventoryReceivingController.costPreview', () => {
+  test('the owner previewing a correction', async () => {
+    const service = { previewCostCorrection: vi.fn().mockResolvedValue({ blocked: null }) };
+    const controller = new InventoryReceivingController(service as any, {} as any);
+    const result = await controller.costPreview('r1', '26.71');
+    await controller.costPreview('r1', '');
+
+    assert({
+      given: 'GET :id/cost-preview, once with a cost and once with an empty one',
+      should: 'be OWNER only, pass the number, and not read an empty cost as 0',
+      actual: [Reflect.getMetadata('roles', InventoryReceivingController.prototype.costPreview), service.previewCostCorrection.mock.calls, result],
+      expected: [['OWNER'], [['r1', 26.71], ['r1', Number.NaN]], { success: true, data: { blocked: null } }],
+    });
+  });
+});

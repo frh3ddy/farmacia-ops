@@ -67,7 +67,7 @@ const shipmentInclude = {
   toLocation: { select: { id: true, name: true } },
   transfers: {
     orderBy: { createdAt: 'asc' },
-    include: { lines: true, product: { select: { id: true, name: true, sku: true, squareImageUrl: true } } },
+    include: { lines: { include: linesSource }, product: { select: { id: true, name: true, sku: true, squareImageUrl: true } } },
   },
 } satisfies Prisma.ShipmentInclude;
 

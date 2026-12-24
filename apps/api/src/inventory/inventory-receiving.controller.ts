@@ -288,6 +288,14 @@ export class InventoryReceivingController {
     return { success: true, message: 'Costo corregido' };
   }
 
+  // What correcting the cost would change, before saving it. Writes nothing.
+  @Get(':id/cost-preview')
+  @Roles('OWNER')
+  async costPreview(@Param('id') id: string, @Query('unitCost') unitCost: string) {
+    // Number('') is 0: an empty cost must be refused, not previewed as free.
+    return { success: true, data: await this.receivingService.previewCostCorrection(id, unitCost ? Number(unitCost) : NaN) };
+  }
+
   // --------------------------------------------------------------------------
   // Undo a receiving made a few minutes ago ("Deshacer") - OWNER, MANAGER
   // --------------------------------------------------------------------------

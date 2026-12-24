@@ -10,6 +10,7 @@ interface BreakBulkDto {
   reason?: string;
   notes?: string;
   syncToSquare?: boolean;
+  clientRequestId?: string;
 }
 
 @Controller('inventory/break-bulk')
@@ -37,6 +38,9 @@ export class BreakBulkController {
     if (!locationId) {
       throw new HttpException({ success: false, message: 'Location ID is required' }, HttpStatus.BAD_REQUEST);
     }
+    if (body.clientRequestId !== undefined && typeof body.clientRequestId !== 'string') {
+      throw new HttpException({ success: false, message: 'clientRequestId must be a string' }, HttpStatus.BAD_REQUEST);
+    }
     assertActingAtOwnStore(req, locationId);
 
     const result = await this.breakBulkService.breakBulk({
@@ -47,6 +51,7 @@ export class BreakBulkController {
       notes: body.notes,
       syncToSquare: body.syncToSquare ?? true,
       adjustedBy: currentEmployee?.id,
+      clientRequestId: body.clientRequestId,
     });
 
     return {
