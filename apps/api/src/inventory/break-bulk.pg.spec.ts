@@ -387,3 +387,83 @@ describe('BreakBulkService.automaticOpenings', () => {
     });
   });
 });
+
+describe('BreakBulkService.breakBulk with a clientRequestId', () => {
+  const answer = (r: any) => [r.boxAdjustment.adjustment.id, r.looseAdjustment.adjustment.id, r.looseUnitsCreated, r.costPerLooseUnit];
+
+  test('a repeat after the answer was lost', async () => {
+    const { breakBulk, boxProductId, looseProductId } = await breakBulkSetup();
+    const input = { boxProductId, locationId: centro, boxQuantity: 2, clientRequestId: `k-${Math.random()}` };
+
+    const first = await breakBulk.breakBulk(input);
+    await prisma.product.update({ where: { id: boxProductId }, data: { quantity: 12 } });
+    const again = await breakBulk.breakBulk(input);
+
+    assert({
+      given: 'the same opening sent twice, the pieces per box edited in between',
+      should: 'open once and answer the repeat with the first result',
+      actual: [answer(again), await stockOf(boxProductId), await stockOf(looseProductId)],
+      expected: [answer(first), 3, 20],
+    });
+    const listed = await breakBulk.automaticOpenings(centro);
+    const { name } = await prisma.product.findUniqueOrThrow({ where: { id: boxProductId } });
+    assert({
+      given: 'a box opened by hand',
+      should: 'not be listed as opened by a sale',
+      actual: listed.some((o) => o.productName === name),
+      expected: false,
+    });
+  });
+
+  test('two copies at once, of the last boxes', async () => {
+    const { breakBulk, boxProductId, looseProductId } = await breakBulkSetup();
+    const input = { boxProductId, locationId: centro, boxQuantity: 5, clientRequestId: `k-${Math.random()}` };
+    // The test database runs one transaction at a time, so lose the race by hand: the
+    // other copy commits after this one looked for it, and this one's transaction fails.
+    let other: any;
+    const raced = vi.spyOn(prisma, '$transaction').mockImplementationOnce((async () => {
+      other = await breakBulk.breakBulk(input);
+      throw new Error('lost the race');
+    }) as never);
+
+    const mine = await breakBulk.breakBulk(input);
+    raced.mockRestore();
+
+    assert({
+      given: 'a copy of the same opening committing while this one is in flight',
+      should: 'open once and answer both the same',
+      actual: [answer(mine), await stockOf(boxProductId), await stockOf(looseProductId)],
+      expected: [answer(other), 0, 50],
+    });
+  });
+
+  test('a repeat does not send to Square again', async () => {
+    const { adjustments, breakBulk, boxProductId } = await breakBulkSetup();
+    const sync = vi.spyOn(adjustments, 'syncCommitted').mockResolvedValue({ synced: true });
+    const input = { boxProductId, locationId: centro, boxQuantity: 1, syncToSquare: true, clientRequestId: `k-${Math.random()}` };
+
+    await breakBulk.breakBulk(input);
+    await breakBulk.breakBulk(input);
+
+    assert({
+      given: 'a repeat of an opening that was sent to Square',
+      should: 'send each leg only the first time',
+      actual: sync.mock.calls.length,
+      expected: 2,
+    });
+  });
+
+  test('the key used again for another quantity', async () => {
+    const { breakBulk, boxProductId } = await breakBulkSetup();
+    const clientRequestId = `k-${Math.random()}`;
+    await breakBulk.breakBulk({ boxProductId, locationId: centro, boxQuantity: 1, clientRequestId });
+    const status = await breakBulk.breakBulk({ boxProductId, locationId: centro, boxQuantity: 2, clientRequestId }).then(() => 200, (e: any) => e.status);
+
+    assert({
+      given: 'a clientRequestId reused for a different opening',
+      should: 'refuse with 409 and open nothing more',
+      actual: [status, await stockOf(boxProductId)],
+      expected: [409, 4],
+    });
+  });
+});

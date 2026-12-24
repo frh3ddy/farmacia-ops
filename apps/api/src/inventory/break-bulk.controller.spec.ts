@@ -82,3 +82,18 @@ describe('BreakBulkController', () => {
     });
   });
 });
+
+describe('BreakBulkController clientRequestId', () => {
+  test('a body with one', async () => {
+    const { controller, service } = routes();
+    await controller.breakBulk({ boxProductId: 'p-1', boxQuantity: 1, clientRequestId: 'k-1' }, requestAt('MANAGER'));
+    const bad = await statusOf(controller.breakBulk({ boxProductId: 'p-1', boxQuantity: 1, clientRequestId: 7 as never }, requestAt('MANAGER')));
+
+    assert({
+      given: 'an opening sent with a clientRequestId, then one that is not a string',
+      should: 'pass the first on and refuse the second',
+      actual: [(service.breakBulk.mock.calls[0][0] as { clientRequestId?: string }).clientRequestId, bad, service.breakBulk.mock.calls.length],
+      expected: ['k-1', 400, 1],
+    });
+  });
+});
