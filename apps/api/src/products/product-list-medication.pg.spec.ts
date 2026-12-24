@@ -149,3 +149,24 @@ describe('editing a definition re-stamps its products for the sync', () => {
     assert({ given: 'an active ingredient renamed', should: 'resend the products that use it and not an unrelated one', actual: [r.sent.includes(r.target), r.sent.includes(r.other)], expected: [true, false] });
   });
 });
+
+describe('GET /products/:id ingredient order', () => {
+  test('a combination drug whose rows were stored out of order', async () => {
+    const [first, second] = [`Amoxicilina-${unique()}`, `Clavulánico-${unique()}`];
+    const definition = await prisma.medicationDefinition.create({ data: { name: `Combo-${unique()}`, form: 'TABLET', route: 'ORAL', strength: '500 mg + 125 mg' } });
+    // Stored second-first, so only an ORDER BY can put them right.
+    for (const [name, order] of [[second, 2], [first, 1]] as const) {
+      const ing = await prisma.activeIngredient.create({ data: { name } });
+      await prisma.medicationDefinitionIngredient.create({ data: { medicationDefinitionId: definition.id, activeIngredientId: ing.id, order } });
+    }
+    const product = await prisma.product.create({ data: { name: `Combo-${unique()}`, medicationDefinitionId: definition.id } });
+    const detail = ((await products.getProduct(product.id)) as any).data.medicationDefinition.ingredients.map((i: { name: string }) => i.name);
+
+    assert({
+      given: 'a definition whose ingredient rows were inserted in reverse of their render order',
+      should: 'list them by `order` on the product detail, like the list does',
+      actual: detail,
+      expected: [first, second],
+    });
+  });
+});
