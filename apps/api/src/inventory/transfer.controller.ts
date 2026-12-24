@@ -32,6 +32,23 @@ interface ReceiveTransferDto {
   syncToSquare?: boolean;
 }
 
+/** Up to MAX_STOCK_IDS distinct product ids, or a 400. */
+function checkedProductIds(ids: unknown): string[] {
+  if (Array.isArray(ids) && ids.length > MAX_STOCK_IDS) {
+    throw new HttpException(
+      { success: false, code: 'TOO_MANY_PRODUCT_IDS', message: `Máximo ${MAX_STOCK_IDS} productos por consulta` },
+      HttpStatus.BAD_REQUEST,
+    );
+  }
+  if (!Array.isArray(ids) || ids.length === 0 || !ids.every((id) => typeof id === 'string') || new Set(ids).size !== ids.length) {
+    throw new HttpException(
+      { success: false, code: 'INVALID_PRODUCT_IDS', message: 'La lista de productos debe tener ids distintos' },
+      HttpStatus.BAD_REQUEST,
+    );
+  }
+  return ids as string[];
+}
+
 @Controller('transfers')
 @UseGuards(AuthGuard, LocationGuard)
 export class TransferController {
@@ -121,24 +138,30 @@ export class TransferController {
   @Post('stock')
   @Roles('OWNER', 'MANAGER')
   async getStock(@Body() body: { locationId?: string; productIds?: unknown }, @Req() req: GuardedRequest) {
-    const ids = body.productIds;
     if (!body.locationId) {
       throw new HttpException({ success: false, code: 'LOCATION_REQUIRED', message: 'Falta la sucursal' }, HttpStatus.BAD_REQUEST);
     }
-    if (Array.isArray(ids) && ids.length > MAX_STOCK_IDS) {
-      throw new HttpException(
-        { success: false, code: 'TOO_MANY_PRODUCT_IDS', message: `Máximo ${MAX_STOCK_IDS} productos por consulta` },
-        HttpStatus.BAD_REQUEST,
-      );
-    }
-    if (!Array.isArray(ids) || ids.length === 0 || !ids.every((id) => typeof id === 'string') || new Set(ids).size !== ids.length) {
-      throw new HttpException(
-        { success: false, code: 'INVALID_PRODUCT_IDS', message: 'La lista de productos debe tener ids distintos' },
-        HttpStatus.BAD_REQUEST,
-      );
-    }
+    const ids = checkedProductIds(body.productIds);
     assertLocationAccess(req, body.locationId);
-    return { success: true, data: await this.transferService.stockAt(body.locationId, ids as string[]) };
+    return { success: true, data: await this.transferService.stockAt(body.locationId, ids) };
+  }
+
+  /**
+   * Stock, expiry and the destination's sales for up to 100 products sent from the session's
+   * store (TransferService.positions). Unknown ids are left out. POST as `stock` is.
+   * POST /transfers/positions  { toLocationId?, productIds }
+   */
+  @Post('positions')
+  @Roles('OWNER', 'MANAGER')
+  async positions(@Body() body: { toLocationId?: string; productIds?: unknown }, @Req() req: GuardedRequest) {
+    const from = req.currentLocation?.locationId;
+    if (!from) throw new HttpException({ success: false, code: 'LOCATION_REQUIRED', message: 'Falta la sucursal' }, HttpStatus.BAD_REQUEST);
+    const ids = checkedProductIds(body.productIds);
+    if (body.toLocationId === from) {
+      throw new HttpException({ success: false, code: 'SAME_LOCATION', message: 'La sucursal de origen y la de destino deben ser distintas' }, HttpStatus.BAD_REQUEST);
+    }
+    assertLocationAccess(req, from);
+    return { success: true, data: await this.transferService.positions({ fromLocationId: from, toLocationId: body.toLocationId || undefined, productIds: ids }) };
   }
 
   /**

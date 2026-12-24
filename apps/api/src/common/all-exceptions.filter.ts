@@ -13,7 +13,7 @@ import { Request, Response } from 'express';
 
 // Error fields clients act on (a stable `code`, lockout timing, the product a bulk change refused). Whitelisted so
 // nothing else an exception body carries leaks into the response.
-const APP_FIELDS = ['code', 'lockedUntil', 'secondsRemaining', 'productId'] as const;
+const APP_FIELDS = ['code', 'lockedUntil', 'secondsRemaining', 'productId', 'productName', 'expiredUnits', 'products'] as const;
 
 function appFields(body: unknown): Record<string, unknown> {
   if (typeof body !== 'object' || body === null) return {};
