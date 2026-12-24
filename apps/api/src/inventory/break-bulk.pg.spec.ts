@@ -467,3 +467,83 @@ describe('BreakBulkService.breakBulk with a clientRequestId', () => {
     });
   });
 });
+
+describe('BreakBulkService.coverLoose and expired boxes', () => {
+  async function setup(lots: Array<{ box: number; stock: number; expiry: string | null }>) {
+    const breakBulk = new BreakBulkService(prisma, new InventoryAdjustmentService(prisma));
+    const loose = await prisma.product.create({ data: { name: `Loose-${Math.random()}` } });
+    const boxes: string[] = [];
+    for (const [i, { box, stock, expiry }] of lots.entries()) {
+      if (!boxes[box]) {
+        const { id } = await prisma.product.create({ data: { name: `Box-${Math.random()}`, quantity: 10 } });
+        await prisma.productLooseLink.create({ data: { locationId: centro, boxProductId: id, looseProductId: loose.id } });
+        boxes[box] = id;
+      }
+      await prisma.inventory.create({
+        data: { productId: boxes[box], locationId: centro, quantity: stock, unitCost: 20, receivedAt: new Date(Date.UTC(2026, 9, i + 1)), expiryDate: expiry ? new Date(`${expiry}T18:00:00Z`) : null },
+      });
+    }
+    const cover = (needed: number) => breakBulk.coverLoose({ locationId: centro, looseProductId: loose.id, needed, requestKey: `${Math.random()}` });
+    const lotsLeft = async (productId: string) => (await prisma.inventory.findMany({ where: { productId }, orderBy: { receivedAt: 'asc' } })).map((l) => l.quantity);
+    return { cover, boxes, looseId: loose.id, lotsLeft };
+  }
+
+  test('an expired lot received before a good one', async () => {
+    const { cover, boxes: [box], looseId, lotsLeft } = await setup([{ box: 0, stock: 3, expiry: '2020-01-01' }, { box: 0, stock: 1, expiry: '2031-01-01' }]);
+
+    const result = await cover(11);
+    const [pieces] = await prisma.inventory.findMany({ where: { productId: looseId } });
+
+    assert({
+      given: '2 boxes needed with 3 expired on the shelf and 1 good one',
+      should: 'open the good one only, leaving the rest as a shortfall',
+      actual: [result.boxesOpened, await lotsLeft(box), await stockOf(looseId), pieces.expiryDate?.toISOString().slice(0, 4)],
+      expected: [1, [3, 0], 10, '2031'],
+    });
+  });
+
+  test('a box product with only expired stock', async () => {
+    const { cover, boxes: [old, good], lotsLeft } = await setup([{ box: 0, stock: 2, expiry: '2020-01-01' }, { box: 1, stock: 2, expiry: '2031-01-01' }]);
+
+    const result = await cover(3);
+
+    assert({
+      given: 'two box products, the one expiring soonest already expired',
+      should: 'open the good one',
+      actual: [result.boxProductId, await lotsLeft(old), await lotsLeft(good)],
+      expected: [good, [2], [1]],
+    });
+  });
+
+  test('only expired boxes', async () => {
+    const { cover, boxes: [box], lotsLeft } = await setup([{ box: 0, stock: 2, expiry: '2020-01-01' }]);
+
+    assert({
+      given: 'only expired boxes',
+      should: 'open nothing',
+      actual: [await cover(3), await lotsLeft(box)],
+      expected: [{ boxesOpened: 0 }, [2]],
+    });
+  });
+});
+
+describe('a sale opening that asks for more than the good lots hold', () => {
+  test('the good box taken between the pick and the opening', async () => {
+    const adjustments = new InventoryAdjustmentService(prisma);
+    const { id: productId } = await prisma.product.create({ data: { name: `Box-${Math.random()}` } });
+    for (const [i, [quantity, expiry]] of ([[3, '2020-01-01'], [1, '2031-01-01']] as const).entries()) {
+      await prisma.inventory.create({ data: { productId, locationId: centro, quantity, unitCost: 20, receivedAt: new Date(Date.UTC(2026, 9, i + 1)), expiryDate: new Date(`${expiry}T18:00:00Z`) } });
+    }
+
+    const code = await adjustments
+      .createAdjustment({ locationId: centro, productId, type: 'BREAK_BULK_OUT', quantity: -2, skipExpiredLots: true })
+      .then(() => 'taken', (e: any) => e.getResponse().code);
+
+    assert({
+      given: '2 boxes asked for with 3 expired and 1 good',
+      should: 'refuse, taking nothing',
+      actual: [code, await stockOf(productId)],
+      expected: ['INSUFFICIENT_STOCK', 4],
+    });
+  });
+});
