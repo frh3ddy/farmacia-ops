@@ -55,7 +55,7 @@ describe('purchaseNeeds', () => {
       actual: await needs(hub),
       expected: {
         receivingLocationId: null, suppliesLocationIds: [],
-        rows: [{ product: { id, name: 'Agotado' }, level: 'out', priority: 1, needHere: 14, forOthers: [], toOrderTotal: 14 }],
+        rows: [{ product: { id, name: 'Agotado' }, level: 'out', priority: 1, needHere: 14, forOthers: [], toOrderTotal: 14, supplier: null }],
       },
     });
     assert({ given: 'the other store', should: 'have nothing to order', actual: (await needs(spoke)).rows, expected: [] });
@@ -124,9 +124,53 @@ describe('purchaseNeeds', () => {
       should: 'say what Centro sends and what it orders for each alerting product, matching Centro\'s view',
       actual: [r.receivingLocationId, r.rows],
       expected: [hub, [
-        { product: { id: spare, name: 'Sobra' }, level: 'out', priority: 1, need: 14, receivingSends: 13, receivingOrders: 1 },
-        { product: { id: both, name: 'Ambas' }, level: 'out', priority: 0.5, need: 7, receivingSends: 0, receivingOrders: 7 },
+        { product: { id: spare, name: 'Sobra' }, level: 'out', priority: 1, need: 14, receivingSends: 13, receivingOrders: 1, supplier: null },
+        { product: { id: both, name: 'Ambas' }, level: 'out', priority: 0.5, need: 7, receivingSends: 0, receivingOrders: 7, supplier: null },
       ]],
+    });
+  });
+
+  test("each row's supplier and cost", async () => {
+    const { hub, spoke, product, needs } = await stores();
+    const out = (name: string) => product(name, { [hub]: { sold: 90, typical: 5 }, [spoke]: { sold: 90, typical: 5 } });
+    const supplier = async (name: string, isActive = true) => (await prisma.supplier.create({ data: { name, normalizedName: `${name}-${Math.random()}`, isActive } })).id;
+    const [lev, nad, old] = [await supplier('Levic'), await supplier('Nadro'), await supplier('Cerrado', false)];
+    const sells = (productId: string, supplierId: string, cost: number, isPreferred = false) =>
+      prisma.supplierProduct.create({ data: { productId, supplierId, cost, isPreferred } });
+    const receivedFrom = async (productId: string, supplierId: string, day: string) => {
+      const batch = await prisma.inventory.create({ data: { productId, locationId: hub, quantity: 0, unitCost: 1, receivedAt: new Date(day) } });
+      await prisma.inventoryReceiving.create({
+        data: { locationId: hub, productId, supplierId, quantity: 1, unitCost: 1, totalCost: 1, receivedAt: new Date(day), inventoryBatchId: batch.id },
+      });
+    };
+
+    const preferred = await out('A-preferido');
+    await sells(preferred, lev, 10);
+    await sells(preferred, nad, 12.5, true);
+    const only = await out('B-unico');
+    await sells(only, lev, 8.25);
+    const recent = await out('C-reciente');
+    await sells(recent, lev, 5);
+    await sells(recent, nad, 6);
+    await receivedFrom(recent, nad, '2026-09-01');
+    await receivedFrom(recent, lev, '2026-10-01');
+    const unknown = await out('D-sin-criterio');
+    await sells(unknown, lev, 1);
+    await sells(unknown, nad, 2);
+    const closed = await out('E-cerrado');
+    await sells(closed, old, 3, true);
+
+    const got = async (store: string) => {
+      const rows = (await needs(store)).rows;
+      return [preferred, only, recent, unknown, closed].map((id) => rows.find((r) => r.product.id === id)!.supplier);
+    };
+    const expected = [{ id: nad, name: 'Nadro', cost: 12.5 }, { id: lev, name: 'Levic', cost: 8.25 }, { id: lev, name: 'Levic', cost: 5 }, null, null];
+
+    assert({
+      given: 'a preferred supplier, a single one, two with the newest receiving, two never received, and an inactive one',
+      should: 'name the preferred, else the only one, else the last received from, else none, on both row shapes',
+      actual: [await got(hub), await got(spoke)],
+      expected: [expected, expected],
     });
   });
 });
