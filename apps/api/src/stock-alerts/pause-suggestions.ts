@@ -70,7 +70,8 @@ export async function pauseSuggestions(prisma: PrismaClient, locationId: string,
         FROM catalog c
         JOIN "Product" p ON p.id = c.id
         JOIN "ProductStockStats" st ON st."productId" = c.id AND st."locationId" = ${locationId}
-       WHERE NOT c.paused
+       -- not a suelto with boxes to open, nor a box whose suelto sells (dead items come from here too)
+       WHERE NOT c.paused AND c.boxes = 0 AND NOT c.feeds_suelto
     ),
     equivalent AS (
       SELECT DISTINCT ON (b.id) b.id, e.id AS eq_id, e.name AS eq_name, u.units AS eq_units

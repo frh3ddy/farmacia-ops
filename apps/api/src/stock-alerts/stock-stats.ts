@@ -147,8 +147,16 @@ export async function recordStockStats(prisma: PrismaClient, now = new Date()): 
   // A lot whose expiry day starts drops out of sellable stock (the stock alert)
   // without any row changing, so its product is re-sent. Yesterday's too, in case a night was missed.
   await prisma.$executeRaw`
-    SELECT product_touch(ARRAY(SELECT DISTINCT "productId" FROM "Inventory"
-     WHERE quantity > 0 AND "expiryDate" >= ${expiryDayStart(-1, now)} AND "expiryDate" < ${expiryDayStart(1, now)}))`;
+    WITH expiring AS (
+      SELECT DISTINCT "productId", "locationId" FROM "Inventory"
+       WHERE quantity > 0 AND "expiryDate" >= ${expiryDayStart(-1, now)} AND "expiryDate" < ${expiryDayStart(1, now)}
+    )
+    SELECT product_touch(ARRAY(
+      SELECT "productId" FROM expiring
+      UNION
+      -- and the sueltos behind an expiring box: their boxesAvailable drops
+      SELECT k."looseProductId" FROM "ProductLooseLink" k JOIN expiring e ON e."productId" = k."boxProductId" AND e."locationId" = k."locationId"
+    ))`;
   return saved;
 }
 
