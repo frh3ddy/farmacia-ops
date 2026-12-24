@@ -85,7 +85,7 @@ describe('InventoryReportsController.getDashboardSummary for a cashier', () => {
       summary: { totalUnits: 3800, totalValue: '250000', totalProducts: 610, averageCostPerUnit: '65.79' },
       agingSummary: { under30Days: { units: 1000, value: '60000' } },
     });
-    reports.getAdjustmentImpactReport.mockResolvedValue({ summary: { totalAdjustments: 7, totalLoss: '2000', totalGain: '150', netImpact: '-1850' } });
+    reports.getAdjustmentImpactReport.mockResolvedValue({ summary: { totalAdjustments: 7, totalLoss: '2000', totalGain: '150', netImpact: '-1850', shrinkage: '1900' } });
     reports.getReceivingSummaryReport.mockResolvedValue({ summary: { totalReceivings: 12, totalQuantity: 900, totalCost: '58000' } });
     return controller;
   }
@@ -308,6 +308,27 @@ describe('InventoryReportsController accountant scope', () => {
       should: 'still get their own store',
       actual: reports.getCOGSReport.mock.calls[0][0].locationId,
       expected: 'centro',
+    });
+  });
+});
+
+describe('InventoryReportsController.getDashboardSummary merma', () => {
+  function withMerma() {
+    const { reports, controller } = setup();
+    reports.getAdjustmentImpactReport.mockResolvedValue({ summary: { shrinkage: '-35.5' } });
+    return controller;
+  }
+
+  test('who sees it', async () => {
+    const seen = await Promise.all(
+      ['OWNER', 'MANAGER', 'ACCOUNTANT', 'CASHIER'].map(async (role) => ((await withMerma().getDashboardSummary(requestAs(role))).data as any)),
+    );
+
+    assert({
+      given: 'a month where more was recovered than lost',
+      should: 'send the net merma to all but the cashier, who gets no field at all',
+      actual: seen.map((data) => ['shrinkage' in data, data.shrinkage]),
+      expected: [[true, '-35.5'], [true, '-35.5'], [true, '-35.5'], [false, undefined]],
     });
   });
 });

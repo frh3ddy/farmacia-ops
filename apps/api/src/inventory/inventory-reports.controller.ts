@@ -30,7 +30,7 @@ export function dashboardWithoutCosts<
     adjustments: { totalAdjustments: unknown };
     receivings: { totalReceivings: unknown; totalQuantity: unknown };
   },
->({ sales, inventory, adjustments, receivings, ...rest }: T) {
+>({ sales, inventory, adjustments, receivings, shrinkage: _merma, ...rest }: T & { shrinkage?: unknown }) {
   return {
     ...rest,
     sales: { totalRevenue: sales.totalRevenue, totalUnitsSold: sales.totalUnitsSold, totalSales: sales.totalSales },
@@ -274,6 +274,8 @@ export class InventoryReportsController {
     const data = {
         period: { startDate: parsedStartDate, endDate: parsedEndDate },
         locationId: targetLocationId,
+        // Net merma at cost, the P&L's figure: managers see it, though not expenses or net profit.
+        shrinkage: adjustments.summary.shrinkage,
         sales: {
           totalRevenue: cogs.summary.totalRevenue,
           totalCOGS: cogs.summary.totalCOGS,
