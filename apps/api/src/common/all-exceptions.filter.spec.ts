@@ -127,3 +127,20 @@ describe('AllExceptionsFilter app fields', () => {
     });
   });
 });
+
+describe('AllExceptionsFilter not enough stock', () => {
+  test('the units on hand', () => {
+    const json = vi.fn();
+    const response = { status: () => response, json };
+    const host = { switchToHttp: () => ({ getRequest: () => ({}), getResponse: () => response }) } as any;
+
+    new AllExceptionsFilter().catch(new HttpException({ code: 'INSUFFICIENT_STOCK', message: 'x', available: 3 }, HttpStatus.BAD_REQUEST), host);
+
+    assert({
+      given: 'a refusal for not enough stock',
+      should: 'tell the app how many there are',
+      actual: json.mock.calls[0][0].available,
+      expected: 3,
+    });
+  });
+});
