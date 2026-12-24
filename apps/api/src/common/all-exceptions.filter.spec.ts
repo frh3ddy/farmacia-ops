@@ -109,3 +109,21 @@ describe('AllExceptionsFilter response body', () => {
     });
   });
 });
+
+describe('AllExceptionsFilter app fields', () => {
+  test('an expired-stock refusal', () => {
+    const json = vi.fn();
+    const response = { status: () => response, json };
+    const host = { switchToHttp: () => ({ getRequest: () => ({}), getResponse: () => response }) } as any;
+    const body = { code: 'EXPIRED_STOCK', message: 'x', productId: 'p1', productName: 'P', expiredUnits: 2, products: [{ productId: 'p1' }] };
+
+    new AllExceptionsFilter().catch(new HttpException(body, HttpStatus.CONFLICT), host);
+
+    assert({
+      given: 'a refusal naming what is expired',
+      should: 'send the app every field it needs',
+      actual: json.mock.calls[0][0],
+      expected: { success: false, ...body },
+    });
+  });
+});
