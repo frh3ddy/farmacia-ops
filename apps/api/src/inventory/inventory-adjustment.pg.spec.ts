@@ -167,7 +167,7 @@ describe('InventoryAdjustmentService.createAdjustment (Postgres)', () => {
       given: 'a request id reused for another location, quantity or type',
       should: "refuse it rather than return the other adjustment or skip this one",
       actual: outcomes,
-      expected: Array(3).fill('This clientRequestId was already used for a different adjustment'),
+      expected: Array(3).fill('Esta operación ya se registró con otros datos. Revisa Movimientos antes de repetirla.'),
     });
 
     assert({

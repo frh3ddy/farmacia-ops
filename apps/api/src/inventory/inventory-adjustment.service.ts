@@ -46,6 +46,8 @@ type CountedCorrectionInput = Omit<CreateAdjustmentInput, 'type' | 'quantity'> &
 };
 
 interface AdjustmentResult {
+  /** Set when this answers a repeated clientRequestId: nothing was applied by this call. */
+  replayed?: true;
   adjustment: {
     id: string;
     type: AdjustmentType;
@@ -640,7 +642,7 @@ export class InventoryAdjustmentService {
       // A counted correction's change is derived, so it has none to compare.
       && (input.quantity === undefined || existing.quantity === input.quantity);
     if (!sameRequest) {
-      throw new ConflictException({ success: false, code: 'CLIENT_REQUEST_ID_REUSED', message: 'This clientRequestId was already used for a different adjustment' });
+      throw new ConflictException({ success: false, code: 'CLIENT_REQUEST_ID_REUSED', message: 'Esta operación ya se registró con otros datos. Revisa Movimientos antes de repetirla.' });
     }
 
     const currentTotal = await db.inventory.aggregate({
@@ -650,6 +652,7 @@ export class InventoryAdjustmentService {
     const newTotal = currentTotal._sum.quantity || 0;
 
     return {
+      replayed: true,
       adjustment: {
         id: existing.id,
         type: existing.type,

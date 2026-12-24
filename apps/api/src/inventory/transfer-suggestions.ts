@@ -1,5 +1,6 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { daysUntilExpiry, expiryDayStart } from './business-date';
+import { sueltoCtes } from '../stock-alerts/suelto-links';
 
 /** One row of GET /transfers/suggestions. */
 export interface TransferSuggestion {
@@ -30,12 +31,13 @@ export interface StockPosition {
   id: string; name: string; tracks: boolean; sold_only_at: string | null; discontinued: boolean;
   location_id: string; sellable: number; expired: number; rate: number | null; typical: number | null; cover: number;
   paused: boolean; in_transit: number; first_expiry: Date | null; first_quantity: number | null;
+  is_suelto: boolean; other_boxes: number;
 }
 
 /** What a store keeps for itself: max(⌈coverDays × rate⌉, typicalOnHand). Need is below it, spare above it. */
 export const keepOf = (p: StockPosition) => Math.max(Math.ceil(p.cover * (p.rate ?? 0)), p.typical ?? 0);
 /** What a store is short of: what it keeps, less its sellable stock and units on the way. */
-export const needOf = (p: StockPosition) => keepOf(p) - p.sellable - p.in_transit;
+export const needOf = (p: StockPosition) => keepOf(p) - p.sellable - p.other_boxes - p.in_transit;
 
 /**
  * Each product's position at each of `stores` (by product), from live stock,
@@ -57,6 +59,7 @@ export async function stockPositions(
                WHERE quantity > 0 AND "locationId" IN (${Prisma.join(stores)})) i
        GROUP BY 1, 2
     ),
+    ${sueltoCtes(Prisma.sql`k."locationId" IN (${Prisma.join(stores)})`)},
     products AS (
       SELECT p.id, p.name, p."tracksInventory" AS tracks, p."soldOnlyAtLocationId" AS sold_only_at, p."isDiscontinued" AS discontinued
         FROM "Product" p
@@ -77,7 +80,13 @@ export async function stockPositions(
     )
     SELECT p.*, l.id AS location_id,
            COALESCE(inv.sellable, 0) AS sellable, COALESCE(inv.expired, 0) AS expired,
-           st."unitsSold"::float8 / NULLIF(st."windowDays", 0) AS rate, st."typicalOnHand" AS typical,
+           -- a box's use counts its sueltos' sales too (suelto-links.ts)
+           CASE WHEN bu.rate IS NULL THEN st."unitsSold"::float8 / NULLIF(st."windowDays", 0)
+                ELSE COALESCE(st."unitsSold"::float8 / NULLIF(st."windowDays", 0), 0) + bu.rate END AS rate,
+           st."typicalOnHand" AS typical,
+           EXISTS (SELECT 1 FROM suelto_link sl LEFT JOIN inv bi ON bi."productId" = sl.box AND bi."locationId" = sl."locationId"
+                    WHERE sl."locationId" = l.id AND sl.loose = p.id AND (sl.listed OR bi.sellable > 0)) AS is_suelto,
+           COALESCE(bu.others, 0) AS other_boxes,
            COALESCE(cfg."coverDays", 14) AS cover,
            ps."productId" IS NOT NULL AS paused,
            COALESCE(t.units, 0) AS in_transit,
@@ -90,6 +99,7 @@ export async function stockPositions(
       LEFT JOIN "ProductStoreStatus" ps ON ps."productId" = p.id AND ps."locationId" = l.id AND ps."pausedAt" IS NOT NULL
       LEFT JOIN in_transit t ON t."productId" = p.id AND t."toLocationId" = l.id
       LEFT JOIN first_lot f ON f."productId" = p.id
+      LEFT JOIN box_use bu ON bu.box = p.id AND bu."locationId" = l.id
      ORDER BY p.name, p.id`;
   const byProduct = new Map<string, StockPosition[]>();
   for (const r of rows) {
@@ -142,6 +152,8 @@ export async function transferSuggestions(
       skipped.push({ product, toLocationId: null, reason: productSkip });
       continue;
     }
+    // Boxes move, not their sueltos (they're opened where they're sold). Sending sueltos by hand is still allowed.
+    if (here.is_suelto) continue;
     // The origin keeps what it would need itself, so a move never makes it a destination for the same units.
     let spare = here.sellable - keepOf(here);
     if (spare <= 0) continue;
@@ -152,7 +164,7 @@ export async function transferSuggestions(
     const expiresSoon = daysToExpiry !== null && daysToExpiry > 0 && daysToExpiry <= EXPIRY_CAP_DAYS;
 
     const needing = [];
-    for (const d of at.filter((r) => r.location_id !== origin)) {
+    for (const d of at.filter((r) => r.location_id !== origin && !r.is_suelto)) {
       if (d.paused) skipped.push({ product, toLocationId: d.location_id, reason: 'PAUSED_AT_DESTINATION' });
       else if (d.rate === null) skipped.push({ product, toLocationId: d.location_id, reason: 'NO_STATS_AT_DESTINATION' });
       else if (d.rate > 0) {

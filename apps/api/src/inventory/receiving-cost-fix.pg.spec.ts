@@ -312,3 +312,18 @@ describe('InventoryReceivingService.previewCostCorrection', () => {
     });
   });
 });
+
+describe('InventoryReceivingService.previewCostCorrection without a supplier cost link', () => {
+  test('a supplier with no cost on file for the product', async () => {
+    const r = await received(62.67);
+    await prisma.supplierProduct.deleteMany({ where: { supplierId: r.supplierId, productId: r.productId } });
+    const { supplier } = await service.previewCostCorrection(r.receivingId, 26.71);
+
+    assert({
+      given: 'no supplier cost for the save to change',
+      should: 'not say it will change',
+      actual: [supplier?.oldCost, supplier?.newCost, supplier?.changes],
+      expected: [null, null, false],
+    });
+  });
+});

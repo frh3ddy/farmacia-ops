@@ -664,8 +664,9 @@ export class InventoryReceivingService {
         supplier: receiving.supplier && {
           ...receiving.supplier,
           oldCost: oldSupplierCost,
-          newCost: supplierChanges ? cost.toNumber() : oldSupplierCost,
-          changes: supplierChanges,
+          // The save only rewrites a cost already on file.
+          newCost: supplierChanges && link ? cost.toNumber() : oldSupplierCost,
+          changes: supplierChanges && !!link,
         },
         product: {
           sellingPrice: mapping ? Number(mapping.priceCents) / 100 : null,

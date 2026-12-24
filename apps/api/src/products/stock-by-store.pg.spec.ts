@@ -35,8 +35,8 @@ describe('ProductsService.getStockByStore', () => {
       should: 'list each open store with its summed quantity, 0 where it has none, and nothing about cost',
       actual: (await new ProductsService(prisma).getStockByStore(product.id)).data,
       expected: [
-        { locationId: centro, locationName: 'Centro', quantity: 0 },
-        { locationId: norte, locationName: 'Norte', quantity: 7 },
+        { locationId: centro, locationName: 'Centro', quantity: 0, boxesAvailable: null },
+        { locationId: norte, locationName: 'Norte', quantity: 7, boxesAvailable: null },
       ],
     });
   });
@@ -49,7 +49,23 @@ describe('ProductsService.getStockByStore', () => {
       given: 'a product sold only at Norte',
       should: 'list only Norte',
       actual: (await new ProductsService(prisma).getStockByStore(product.id)).data,
-      expected: [{ locationId: norte, locationName: 'Norte', quantity: 2 }],
+      expected: [{ locationId: norte, locationName: 'Norte', quantity: 2, boxesAvailable: null }],
+    });
+  });
+
+  test('a suelto with boxes at one store', async () => {
+    const suelto = await prisma.product.create({ data: { name: `Suelto-${Math.random()}` } });
+    const box = await prisma.product.create({ data: { name: `Caja-${Math.random()}`, quantity: 10 } });
+    await prisma.productLooseLink.create({ data: { locationId: norte, boxProductId: box.id, looseProductId: suelto.id } });
+    await batch(box.id, norte, 2);
+    await batch(box.id, centro, 9); // no link at Centro
+    await prisma.inventory.create({ data: { productId: box.id, locationId: norte, quantity: 4, unitCost: 10, receivedAt: new Date(), expiryDate: new Date('2020-01-01') } });
+
+    assert({
+      given: 'a suelto linked at Norte to a box with 2 good and 4 expired',
+      should: 'say 2 boxes can be opened at Norte, and nothing where it has no box',
+      actual: (await new ProductsService(prisma).getStockByStore(suelto.id)).data.map((r: any) => [r.locationName, r.quantity, r.boxesAvailable]),
+      expected: [['Centro', 0, null], ['Norte', 0, 2]],
     });
   });
 

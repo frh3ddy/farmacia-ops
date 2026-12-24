@@ -1,3 +1,4 @@
+import { sueltoCtes } from '../stock-alerts/suelto-links';
 import { Injectable, Logger, BadRequestException, BadGatewayException, ConflictException, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { Square, SquareClient } from 'square';
@@ -213,13 +214,25 @@ export function catalogRowsSql(locationId: string, now = new Date()): Prisma.Sql
   const today = parseBusinessDate(businessDay(now), 'start');
   return Prisma.sql`
     WITH inv AS (
-      SELECT "productId",
+      SELECT "productId", "locationId",
              SUM(quantity) AS qty,
              SUM(quantity) FILTER (WHERE "expiryDate" IS NULL OR "expiryDate" >= ${expiryDayStart(1, now)}) AS sellable,
+             MIN("expiryDate") FILTER (WHERE quantity > 0 AND "expiryDate" >= ${expiryDayStart(1, now)}) AS first_good_expiry,
              SUM(quantity * "unitCost") AS total_cost
       FROM "Inventory"
       WHERE "locationId" = ${locationId}
-      GROUP BY "productId"
+      GROUP BY "productId", "locationId"
+    ),
+    ${sueltoCtes(Prisma.sql`k."locationId" = ${locationId}`)},
+    -- What can be opened for each suelto, and the box Abrir caja would open: one with stock, soonest caducidad
+    behind AS (
+      SELECT l.loose,
+             bool_or(l.listed) AS listed,
+             SUM(COALESCE(i.sellable, 0))::int AS boxes,
+             (array_agg(l.box ORDER BY COALESCE(i.sellable, 0) > 0 DESC, i.first_good_expiry, l.last_received DESC NULLS LAST, l.box))[1] AS box_id,
+             (array_agg(l.pieces ORDER BY COALESCE(i.sellable, 0) > 0 DESC, i.first_good_expiry, l.last_received DESC NULLS LAST, l.box))[1] AS box_pieces
+        FROM suelto_link l LEFT JOIN inv i ON i."productId" = l.box
+       GROUP BY l.loose
     ),
     -- Same mapping preference as preferredMapping (square-sync.ts): real Square
     -- items before placeholders, then the location's, the global one, any other;
@@ -252,18 +265,27 @@ export function catalogRowsSql(locationId: string, now = new Date()): Prisma.Sql
         m."locationId" AS mapping_location_id,
         ps."productId" IS NOT NULL AS paused,
         ps."pauseReason" AS pause_reason,
+        COALESCE(bh.listed OR bh.boxes > 0, false) AS is_suelto,
+        COALESCE(bh.boxes, 0) AS boxes,
+        bh.box_id,
+        bh.box_pieces,
+        COALESCE(bu.rate > 0, false) AS feeds_suelto,
+        COALESCE(bu.others, 0) AS other_boxes,
         CASE WHEN COALESCE(inv.qty, 0) > 0 THEN NULL
              WHEN st."zeroSince" IS NOT NULL THEN st."zeroSince"
              -- in stock at the end of yesterday, by stats computed today (an older run can't say which day it ran out)
              WHEN st."stockAtEnd" > 0 AND st."computedAt" >= ${today}::timestamp THEN ${today}::timestamp
         END AS zero_since,
-        COALESCE(st."weeksWithSales" >= COALESCE(cfg."regularMinWeeks", 4), false) AS regular,
-        st."unitsSold"::float8 / NULLIF(st."windowDays", 0) AS rate,
-        st."lastSoldAt" AS last_sold_at,
+        COALESCE(GREATEST(st."weeksWithSales", bu.weeks) >= COALESCE(cfg."regularMinWeeks", 4), false) AS regular,
+        CASE WHEN bu.rate IS NULL THEN st."unitsSold"::float8 / NULLIF(st."windowDays", 0)
+             ELSE COALESCE(st."unitsSold"::float8 / NULLIF(st."windowDays", 0), 0) + bu.rate END AS rate,
+        GREATEST(st."lastSoldAt", bu.last_sold_at) AS last_sold_at,
         st."typicalOnHand" AS typical,
         COALESCE(cfg."coverDays", 14) AS cover
       FROM "Product" p
       LEFT JOIN inv ON inv."productId" = p.id
+      LEFT JOIN behind bh ON bh.loose = p.id
+      LEFT JOIN box_use bu ON bu.box = p.id
       LEFT JOIN mapping m ON m."productId" = p.id
       LEFT JOIN "ProductStockStats" st ON st."productId" = p.id AND st."locationId" = ${locationId}
       LEFT JOIN "ProductStoreStatus" ps ON ps."productId" = p.id AND ps."locationId" = ${locationId} AND ps."pausedAt" IS NOT NULL
@@ -274,13 +296,14 @@ export function catalogRowsSql(locationId: string, now = new Date()): Prisma.Sql
     ),
     leveled AS (
       SELECT *,
-             CASE WHEN paused OR NOT regular THEN 'none'
-                  WHEN sellable <= 0 THEN 'out'
-                  WHEN sellable < CEIL(rate * cover) AND sellable < typical THEN 'low'
+             -- a suelto never alerts: its box does
+             CASE WHEN paused OR NOT regular OR is_suelto THEN 'none'
+                  WHEN sellable + other_boxes <= 0 THEN 'out'
+                  WHEN sellable + other_boxes < CEIL(rate * cover) AND sellable + other_boxes < typical THEN 'low'
                   ELSE 'none' END AS level
         FROM rows
     )
-    SELECT *, CASE level WHEN 'out' THEN rate WHEN 'low' THEN rate / GREATEST(sellable, 1) ELSE 0 END AS priority
+    SELECT *, CASE level WHEN 'out' THEN rate WHEN 'low' THEN rate / GREATEST(sellable + other_boxes, 1) ELSE 0 END AS priority
       FROM leveled
   `;
 }
@@ -298,6 +321,16 @@ export interface StockAlert {
   typicalOnHand: number | null;
 }
 
+/** A suelto's boxes that can be opened at the store; all null for any other product. */
+export interface BoxesBehind {
+  boxesAvailable: number | null;
+  piecesPerBox: number | null;
+  /** The box Abrir caja would open. */
+  boxProductId: string | null;
+}
+
+const NO_BOXES: BoxesBehind = { boxesAvailable: null, piecesPerBox: null, boxProductId: null };
+
 const NO_ALERT: StockAlert = { level: 'none', priority: 0, paused: false, pauseReason: null, zeroSince: null, rate: null, lastSoldAt: null, typicalOnHand: null };
 
 /**
@@ -309,11 +342,11 @@ const NO_ALERT: StockAlert = { level: 'none', priority: 0, paused: false, pauseR
  * ponytail: after a missed night, sales between the last run and today wait
  * for the next run; read since the stats' computedAt if that matters.
  */
-async function stockAlerts(prisma: PrismaService, locationId: string, ids: string[], now = new Date()): Promise<Map<string, StockAlert>> {
+async function stockAlerts(prisma: PrismaService, locationId: string, ids: string[], now = new Date()): Promise<Map<string, StockAlert & { boxes: BoxesBehind }>> {
   if (!ids.length) return new Map();
   const today = parseBusinessDate(businessDay(now), 'start');
   const rows = await prisma.$queryRaw<
-    Array<{ id: string; level: StockAlert['level']; priority: number; paused: boolean; pause_reason: string | null; zero_since: Date | null; rate: number | null; last_sold_at: Date | null ; typical: number | null }>
+    Array<{ id: string; is_suelto: boolean; boxes: number; box_id: string | null; box_pieces: number | null; level: StockAlert['level']; priority: number; paused: boolean; pause_reason: string | null; zero_since: Date | null; rate: number | null; last_sold_at: Date | null ; typical: number | null }>
   >(Prisma.sql`
     WITH catalog AS (${catalogRowsSql(locationId, now)}),
     sold_today AS (
@@ -323,20 +356,26 @@ async function stockAlerts(prisma: PrismaService, locationId: string, ids: strin
          AND i.quantity > 0 AND i."productId" IN (${Prisma.join(ids)})
        GROUP BY 1
     )
-    SELECT c.id, level, priority, paused, pause_reason, zero_since, rate, GREATEST(c.last_sold_at, t.at) AS last_sold_at, typical
+    SELECT c.id, is_suelto, boxes, box_id, box_pieces, level, priority, paused, pause_reason, zero_since, rate, GREATEST(c.last_sold_at, t.at) AS last_sold_at, typical
       FROM catalog c LEFT JOIN sold_today t ON t."productId" = c.id
      WHERE c.id IN (${Prisma.join(ids)})
   `);
   return new Map(
     rows.map((r) => [
       r.id,
-      { level: r.level, priority: r.priority, paused: r.paused, pauseReason: r.pause_reason, zeroSince: r.zero_since?.toISOString() ?? null, rate: r.rate, lastSoldAt: r.last_sold_at?.toISOString() ?? null, typicalOnHand: r.typical ?? null },
+      { level: r.level, priority: r.priority, paused: r.paused, pauseReason: r.pause_reason, zeroSince: r.zero_since?.toISOString() ?? null, rate: r.rate, lastSoldAt: r.last_sold_at?.toISOString() ?? null, typicalOnHand: r.typical ?? null,
+        boxes: r.is_suelto ? { boxesAvailable: r.boxes, piecesPerBox: r.box_pieces, boxProductId: r.box_id } : NO_BOXES },
     ]),
   );
 }
 
-/** A product's alert at a store, or null without a store. */
-const alertOf = (alerts: Map<string, StockAlert> | null, id: string) => (alerts ? (alerts.get(id) ?? NO_ALERT) : null);
+/** A product row's `stockAlert` (null without a store) and boxes behind it. */
+function alertFields(alerts: Awaited<ReturnType<typeof stockAlerts>> | null, id: string) {
+  const found = alerts?.get(id);
+  if (!found) return { stockAlert: alerts ? NO_ALERT : null, ...NO_BOXES };
+  const { boxes, ...stockAlert } = found;
+  return { stockAlert, ...boxes };
+}
 
 /**
  * Which catalog rows each filter keeps. A paused product is only in `paused`,
@@ -345,9 +384,9 @@ const alertOf = (alerts: Map<string, StockAlert> | null, id: string) => (alerts 
  * Alertas' lists (outAlert, lowAlert) are the alerting products only.
  */
 const FILTER_SQL: Record<ProductListFilter, Prisma.Sql> = {
-  outOfStock: Prisma.sql`qty <= 0 AND NOT paused`,
+  outOfStock: Prisma.sql`qty <= 0 AND boxes = 0 AND NOT paused`,
   lowStock: Prisma.sql`level = 'low'`,
-  inStock: Prisma.sql`qty > 0 AND level <> 'low' AND NOT paused`,
+  inStock: Prisma.sql`(qty > 0 OR boxes > 0) AND level <> 'low' AND NOT paused`,
   paused: Prisma.sql`paused`,
   lowMargin: Prisma.sql`low_margin`,
   outAlert: Prisma.sql`level = 'out'`,
@@ -1953,7 +1992,7 @@ export class ProductsService {
         totalInventory,
         averageCost,
         hasSquareSync: mapping ? isSquareMapping(mapping) : false,
-        stockAlert: alertOf(alerts, product.id),
+        ...alertFields(alerts, product.id),
       };
     });
 
@@ -2262,18 +2301,40 @@ export class ProductsService {
     });
     if (!product) throw new NotFoundException('Producto no encontrado');
     if (!product.tracksInventory) return { success: true, data: [] };
-    const [stores, sums] = await Promise.all([
+    const [stores, sums, links] = await Promise.all([
       this.prisma.location.findMany({
         where: { isActive: true, ...(product.soldOnlyAtLocationId && { id: product.soldOnlyAtLocationId }) },
         select: { id: true, name: true },
         orderBy: { name: 'asc' },
       }),
       this.prisma.inventory.groupBy({ by: ['locationId'], where: { productId }, _sum: { quantity: true } }),
+      this.prisma.productLooseLink.findMany({
+        where: { looseProductId: productId, boxProduct: { quantity: { gt: 0 } } },
+        select: {
+          locationId: true,
+          boxProduct: {
+            select: {
+              tracksInventory: true,
+              isDiscontinued: true,
+              soldOnlyAtLocationId: true,
+              inventories: { where: { quantity: { gt: 0 }, OR: [{ expiryDate: null }, { expiryDate: { gte: expiryDayStart(1) } }] }, select: { locationId: true, quantity: true } },
+            },
+          },
+        },
+      }),
     ]);
     const onHand = new Map(sums.map((s) => [s.locationId, s._sum.quantity ?? 0]));
+    // As the product rows' boxesAvailable (suelto-links.ts): null unless a box there is listed or has stock.
+    const boxesAt = (locationId: string) => {
+      const boxes = links.filter((l) => l.locationId === locationId).map(({ boxProduct: b }) => ({
+        listed: b.tracksInventory && !b.isDiscontinued && (!b.soldOnlyAtLocationId || b.soldOnlyAtLocationId === locationId),
+        stock: b.inventories.reduce((n, i) => (i.locationId === locationId ? n + i.quantity : n), 0),
+      }));
+      return boxes.some((b) => b.listed || b.stock > 0) ? boxes.reduce((n, b) => n + b.stock, 0) : null;
+    };
     return {
       success: true,
-      data: stores.map((s) => ({ locationId: s.id, locationName: s.name, quantity: onHand.get(s.id) ?? 0 })),
+      data: stores.map((s) => ({ locationId: s.id, locationName: s.name, quantity: onHand.get(s.id) ?? 0, boxesAvailable: boxesAt(s.id) })),
     };
   }
 
@@ -2364,7 +2425,7 @@ export class ProductsService {
         totalInventory,
         averageCost,
         hasSquareSync: mapping ? isSquareMapping(mapping) : false,
-        stockAlert: alertOf(locationId ? await stockAlerts(this.prisma, locationId, [product.id]) : null, product.id),
+        ...alertFields(locationId ? await stockAlerts(this.prisma, locationId, [product.id]) : null, product.id),
       },
     };
   }

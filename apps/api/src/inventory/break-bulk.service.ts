@@ -81,7 +81,7 @@ export class BreakBulkService {
     });
 
     // A repeat was already sent by the first copy.
-    if (input.syncToSquare && !first) {
+    if (input.syncToSquare && !first && !outResult.replayed) {
       outResult.squareSync = await this.adjustments.syncCommitted(outResult.adjustment.id);
       inResult.squareSync = await this.adjustments.syncCommitted(inResult.adjustment.id);
     }

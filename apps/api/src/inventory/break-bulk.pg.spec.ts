@@ -547,3 +547,23 @@ describe('a sale opening that asks for more than the good lots hold', () => {
     });
   });
 });
+
+describe('BreakBulkService.breakBulk, a first copy committing just after the repeat looked for it', () => {
+  test('both send attempts', async () => {
+    const { adjustments, breakBulk, boxProductId } = await breakBulkSetup();
+    const sync = vi.spyOn(adjustments, 'syncCommitted').mockResolvedValue({ synced: true });
+    const input = { boxProductId, locationId: centro, boxQuantity: 1, syncToSquare: true, clientRequestId: `k-${Math.random()}` };
+    await breakBulk.breakBulk(input);
+    const missed = vi.spyOn(prisma.inventoryAdjustment, 'findUnique').mockResolvedValueOnce(null as never);
+
+    await breakBulk.breakBulk(input);
+    missed.mockRestore();
+
+    assert({
+      given: 'a repeat whose first lookup saw nothing, though the opening was already saved',
+      should: 'not send it to Square again',
+      actual: sync.mock.calls.length,
+      expected: 2,
+    });
+  });
+});
