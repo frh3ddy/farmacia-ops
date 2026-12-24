@@ -160,15 +160,22 @@ describe('purchaseNeeds', () => {
     const closed = await out('E-cerrado');
     await sells(closed, old, 3, true);
 
+    const noCost = await out('F-sin-costo'); // setPreferredSupplier writes 0 when it has no cost
+    await sells(noCost, lev, 0, true);
+    const twice = await out('G-dos-preferidos');
+    await sells(twice, lev, 4, true);
+    await sells(twice, nad, 4.5, true);
+    await receivedFrom(twice, nad, '2026-10-01');
+
     const got = async (store: string) => {
       const rows = (await needs(store)).rows;
-      return [preferred, only, recent, unknown, closed].map((id) => rows.find((r) => r.product.id === id)!.supplier);
+      return [preferred, only, recent, unknown, closed, noCost, twice].map((id) => rows.find((r) => r.product.id === id)!.supplier);
     };
-    const expected = [{ id: nad, name: 'Nadro', cost: 12.5 }, { id: lev, name: 'Levic', cost: 8.25 }, { id: lev, name: 'Levic', cost: 5 }, null, null];
+    const expected = [{ id: nad, name: 'Nadro', cost: 12.5 }, { id: lev, name: 'Levic', cost: 8.25 }, { id: lev, name: 'Levic', cost: 5 }, null, null, { id: lev, name: 'Levic', cost: null }, { id: nad, name: 'Nadro', cost: 4.5 }];
 
     assert({
-      given: 'a preferred supplier, a single one, two with the newest receiving, two never received, and an inactive one',
-      should: 'name the preferred, else the only one, else the last received from, else none, on both row shapes',
+      given: 'a preferred supplier, a single one, two with the newest receiving, two never received, an inactive one, one with a cost of 0, and two preferred',
+      should: 'name the preferred, else the only one, else the last received from, else none, with a null cost for 0 and the last received among several preferred, on both row shapes',
       actual: [await got(hub), await got(spoke)],
       expected: [expected, expected],
     });
