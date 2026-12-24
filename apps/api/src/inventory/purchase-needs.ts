@@ -5,7 +5,7 @@ import { needOf, stockPositions, transferSuggestions } from './transfer-suggesti
 
 type Level = 'low' | 'out';
 /** Who to order it from and what they last charged, in pesos (per product, not per store). */
-export interface NeedSupplier { id: string; name: string; cost: number }
+export interface NeedSupplier { id: string; name: string; cost: number | null }
 interface Alert { level: Level; priority: number }
 
 /** A row at a store that orders from suppliers: for itself and for the stores that buy through it. */
@@ -37,15 +37,18 @@ export interface PurchaseNeedThroughReceiving {
 async function suppliersOf(prisma: PrismaClient, productIds: string[]) {
   const where = { productId: { in: productIds }, supplier: { isActive: true } };
   const [links, received] = await Promise.all([
-    prisma.supplierProduct.findMany({ where, include: { supplier: { select: { name: true } } } }),
+    prisma.supplierProduct.findMany({ where, include: { supplier: { select: { name: true } } }, orderBy: { supplier: { name: 'asc' } } }),
     prisma.inventoryReceiving.findMany({ where, orderBy: { receivedAt: 'desc' }, distinct: ['productId'], select: { productId: true, supplierId: true } }),
   ]);
   const lastFrom = new Map(received.map((r) => [r.productId, r.supplierId]));
   const found = new Map<string, NeedSupplier>();
   for (const id of productIds) {
     const own = links.filter((l) => l.productId === id);
-    const pick = own.find((l) => l.isPreferred) ?? (own.length === 1 ? own[0] : own.find((l) => l.supplierId === lastFrom.get(id)));
-    if (pick) found.set(id, { id: pick.supplierId, name: pick.supplier.name, cost: Number(pick.cost) });
+    const last = (among: typeof own) => among.find((l) => l.supplierId === lastFrom.get(id));
+    const preferred = own.filter((l) => l.isPreferred); // nothing stops two: the last received of them
+    const pick = preferred.length ? (last(preferred) ?? preferred[0]) : own.length === 1 ? own[0] : last(own);
+    // A stored 0 is "no cost on record", never a free product.
+    if (pick) found.set(id, { id: pick.supplierId, name: pick.supplier.name, cost: Number(pick.cost) > 0 ? Number(pick.cost) : null });
   }
   return found;
 }
