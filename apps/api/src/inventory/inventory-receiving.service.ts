@@ -5,7 +5,7 @@ import { afterCursor, employeeNames, parseMovementCursor } from './movement-list
 import { Prisma } from '@prisma/client';
 import { SquareClient } from 'square';
 import { createSquareClient } from '../square/square-client';
-import { findSquareVariationId, sendInventoryChanges } from './square-sync';
+import { findSquareVariationId, sendInventoryChanges, preferredMapping } from './square-sync';
 import { assertCutOver } from './cutover-gate';
 import { assertSoldAtLocation } from './sold-at-location';
 
@@ -59,6 +59,25 @@ const REVERSAL_WINDOW_MS = 60 * 60 * 1000;
 // ============================================================================
 // Service
 // ============================================================================
+
+const COST_LOCKED = {
+  code: 'RECEIVING_COST_LOCKED',
+  message:
+    'No se puede corregir el costo: parte de esta recepción ya se transfirió, se abrió en piezas o se devolvió. Pide la corrección a soporte.',
+};
+
+function correctedCost(unitCost: number): Prisma.Decimal {
+  if (typeof unitCost !== 'number' || !Number.isFinite(unitCost) || unitCost < 0) {
+    throw new BadRequestException('El costo debe ser un número igual o mayor que 0');
+  }
+  return new Prisma.Decimal(unitCost);
+}
+
+/** A consumption at the corrected cost, and how far that moves its total. */
+function recost(c: { quantity: number; totalCost: Prisma.Decimal }, cost: Prisma.Decimal) {
+  const totalCost = cost.mul(c.quantity);
+  return { totalCost, delta: totalCost.sub(c.totalCost) };
+}
 
 @Injectable()
 export class InventoryReceivingService {
@@ -538,30 +557,14 @@ export class InventoryReceivingService {
    * returned: those carry the old cost into other batches.
    */
   async correctCost(receivingId: string, unitCost: number, correctedBy?: string): Promise<void> {
-    if (typeof unitCost !== 'number' || !Number.isFinite(unitCost) || unitCost < 0) {
-      throw new BadRequestException('El costo debe ser un número igual o mayor que 0');
-    }
-    const cost = new Prisma.Decimal(unitCost);
+    const cost = correctedCost(unitCost);
 
     await this.prisma.$transaction(async (tx) => {
       const receiving = await tx.inventoryReceiving.findUnique({ where: { id: receivingId } });
       if (!receiving) throw new NotFoundException(`Receiving ${receivingId} not found`);
 
-      const pieces = await tx.inventory.findMany({ where: { splitFromId: receiving.inventoryBatchId }, select: { id: true } });
-      const batchIds = [receiving.inventoryBatchId, ...pieces.map((p) => p.id)];
-      // Hold the batches so a sale can't take units at the old cost mid-correction.
-      await tx.$queryRaw`SELECT id FROM "Inventory" WHERE id IN (${Prisma.join(batchIds)}) FOR UPDATE`;
-
-      const consumptions = await tx.inventoryConsumption.findMany({
-        where: { inventoryId: { in: batchIds } },
-        include: { adjustment: { select: { type: true } }, saleItem: { select: { saleId: true, _count: { select: { returns: true } } } } },
-      });
-      const transferred = await tx.transferLine.count({ where: { sourceInventoryId: { in: batchIds } } });
-      if (transferred > 0 || consumptions.some((c) => c.adjustment?.type === 'BREAK_BULK_OUT' || (c.saleItem?._count.returns ?? 0) > 0)) {
-        throw new ConflictException(
-          'No se puede corregir el costo: parte de esta recepción ya se transfirió, se abrió en piezas o se devolvió. Pide la corrección a soporte.',
-        );
-      }
+      const { batchIds, consumptions, blocked, supplierChanges } = await this.costCorrectionScope(tx, receiving, { lock: true });
+      if (blocked) throw new ConflictException(blocked);
 
       await tx.inventoryReceiving.update({ where: { id: receivingId }, data: { unitCost: cost, totalCost: cost.mul(receiving.quantity) } });
       // The old cost lives nowhere else once this commits: keep it, and who changed it.
@@ -583,8 +586,7 @@ export class InventoryReceivingService {
       await tx.inventory.updateMany({ where: { id: { in: batchIds } }, data: { unitCost: cost } });
 
       for (const c of consumptions) {
-        const totalCost = cost.mul(c.quantity);
-        const delta = totalCost.sub(c.totalCost);
+        const { totalCost, delta } = recost(c, cost);
         await tx.inventoryConsumption.update({ where: { id: c.id }, data: { unitCost: cost, totalCost } });
         if (c.saleItemId && c.saleItem) {
           await tx.saleItem.update({ where: { id: c.saleItemId }, data: { cost: { increment: delta } } });
@@ -599,17 +601,107 @@ export class InventoryReceivingService {
         }
       }
 
-      if (!receiving.supplierId) return;
-      const later = await tx.inventoryReceiving.count({
-        where: { productId: receiving.productId, supplierId: receiving.supplierId, receivedAt: { gt: receiving.receivedAt } },
-      });
-      if (later > 0) return;
-      const key = { supplierId: receiving.supplierId, productId: receiving.productId };
+      if (!supplierChanges) return;
+      const key = { supplierId: receiving.supplierId!, productId: receiving.productId };
       await tx.supplierProduct.updateMany({ where: key, data: { cost } });
       await tx.supplierCostHistory.updateMany({ where: { ...key, isCurrent: true }, data: { isCurrent: false } });
       await tx.supplierCostHistory.create({ data: { ...key, unitCost: cost, effectiveAt: new Date(), source: 'MANUAL', isCurrent: true } });
     });
     this.logger.log(`[RECEIVING] Cost of receiving ${receivingId} corrected to ${unitCost}`);
+  }
+
+  /**
+   * What `correctCost` would change, writing nothing. `costDelta` is the change in
+   * cost, so profit moves the opposite way. `product.oldCost`/`newCost` are the
+   * average cost the product detail shows at the receiving's store.
+   */
+  async previewCostCorrection(receivingId: string, unitCost: number) {
+    const cost = correctedCost(unitCost);
+    return this.prisma.$transaction(async (tx) => {
+      const receiving = await tx.inventoryReceiving.findUnique({
+        where: { id: receivingId },
+        include: { supplier: { select: { id: true, name: true } } },
+      });
+      if (!receiving) throw new NotFoundException(`Receiving ${receivingId} not found`);
+      const { batchIds, consumptions, blocked, supplierChanges } = await this.costCorrectionScope(tx, receiving);
+
+      const total = (rows: typeof consumptions) => ({
+        units: rows.reduce((n, c) => n + c.quantity, 0),
+        costDelta: rows.reduce((n, c) => n.add(recost(c, cost).delta), new Prisma.Decimal(0)).toNumber(),
+      });
+      const sold = consumptions.filter((c) => c.saleItem);
+      const lost = consumptions.filter((c) => c.adjustmentId);
+
+      const link = receiving.supplierId
+        ? await tx.supplierProduct.findUnique({
+            where: { supplierId_productId: { supplierId: receiving.supplierId, productId: receiving.productId } },
+          })
+        : null;
+      const oldSupplierCost = link ? link.cost.toNumber() : null;
+
+      const product = await tx.product.findUniqueOrThrow({
+        where: { id: receiving.productId },
+        select: {
+          catalogMappings: { orderBy: { createdAt: 'desc' } },
+          inventories: { where: { locationId: receiving.locationId }, select: { id: true, quantity: true, unitCost: true } },
+        },
+      });
+      const mapping = preferredMapping(product.catalogMappings, receiving.locationId);
+      const units = product.inventories.reduce((n, b) => n + b.quantity, 0);
+      const average = (costOf: (b: (typeof product.inventories)[number]) => Prisma.Decimal) =>
+        units > 0 ? product.inventories.reduce((n, b) => n + b.quantity * Number(costOf(b)), 0) / units : null;
+
+      return {
+        receiving: {
+          quantity: receiving.quantity,
+          oldUnitCost: receiving.unitCost.toNumber(),
+          newUnitCost: cost.toNumber(),
+          oldTotal: receiving.totalCost.toNumber(),
+          newTotal: cost.mul(receiving.quantity).toNumber(),
+        },
+        sales: { ...total(sold), salesCount: new Set(sold.map((c) => c.saleItem!.saleId)).size },
+        adjustments: { ...total(lost), count: new Set(lost.map((c) => c.adjustmentId)).size },
+        supplier: receiving.supplier && {
+          ...receiving.supplier,
+          oldCost: oldSupplierCost,
+          newCost: supplierChanges ? cost.toNumber() : oldSupplierCost,
+          changes: supplierChanges,
+        },
+        product: {
+          sellingPrice: mapping ? Number(mapping.priceCents) / 100 : null,
+          oldCost: average((b) => b.unitCost),
+          newCost: average((b) => (batchIds.includes(b.id) ? cost : b.unitCost)),
+        },
+        blocked,
+      };
+    });
+  }
+
+  /** What a cost correction of `receiving` touches: shared by the save and its preview. */
+  private async costCorrectionScope(
+    tx: Prisma.TransactionClient,
+    receiving: { inventoryBatchId: string; productId: string; supplierId: string | null; receivedAt: Date },
+    { lock = false } = {},
+  ) {
+    const pieces = await tx.inventory.findMany({ where: { splitFromId: receiving.inventoryBatchId }, select: { id: true } });
+    const batchIds = [receiving.inventoryBatchId, ...pieces.map((p) => p.id)];
+    // Hold the batches so a sale can't take units at the old cost mid-correction.
+    if (lock) await tx.$queryRaw`SELECT id FROM "Inventory" WHERE id IN (${Prisma.join(batchIds)}) FOR UPDATE`;
+
+    const consumptions = await tx.inventoryConsumption.findMany({
+      where: { inventoryId: { in: batchIds } },
+      include: { adjustment: { select: { type: true } }, saleItem: { select: { saleId: true, _count: { select: { returns: true } } } } },
+    });
+    const transferred = await tx.transferLine.count({ where: { sourceInventoryId: { in: batchIds } } });
+    const locked = transferred > 0 || consumptions.some((c) => c.adjustment?.type === 'BREAK_BULK_OUT' || (c.saleItem?._count.returns ?? 0) > 0);
+    // The supplier's current cost follows only its latest receiving of the product.
+    const supplierChanges =
+      !!receiving.supplierId &&
+      (await tx.inventoryReceiving.count({
+        where: { productId: receiving.productId, supplierId: receiving.supplierId, receivedAt: { gt: receiving.receivedAt } },
+      })) === 0;
+
+    return { batchIds, consumptions, blocked: locked ? COST_LOCKED : null, supplierChanges };
   }
 
   // --------------------------------------------------------------------------
