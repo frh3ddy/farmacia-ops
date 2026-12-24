@@ -132,6 +132,26 @@ describe('ProductsService.syncProducts', () => {
     });
   });
 
+  test('stamps with different numbers of digits across a page boundary', async () => {
+    const made = await Promise.all(['A', 'B', 'C', 'D', 'E', 'F'].map((n) => product(`Dígitos-${n}-${Math.random()}`)));
+    const stamps = [9, 100, 5, 1000, 20, 20000];
+    // The stamp trigger overwrites a changeXid on update; switch it off to plant stamps of known length.
+    await prisma.$executeRaw`ALTER TABLE "Product" DISABLE TRIGGER product_stamp`;
+    try {
+      for (const [i, p] of made.entries()) await prisma.$executeRawUnsafe(`UPDATE "Product" SET "changeXid" = '${stamps[i]}'::xid8 WHERE id = '${p.id}'`);
+    } finally {
+      await prisma.$executeRaw`ALTER TABLE "Product" ENABLE TRIGGER product_stamp`;
+    }
+    const walked = await walk(undefined, 2);
+
+    assert({
+      given: 'stamps 5, 9, 20, 100, 1000 and 20000 (1 to 5 digits) and pages of two',
+      should: 'send every one of the six, in stamp order, none skipped',
+      actual: walked.ids.filter((id) => made.some((p) => p.id === id)),
+      expected: [2, 0, 4, 1, 3, 5].map((i) => made[i].id),
+    });
+  });
+
   test('a full walk from no cursor', async () => {
     const all = await prisma.product.findMany({ where: { OR: [{ soldOnlyAtLocationId: null }, { soldOnlyAtLocationId: centro }] }, select: { id: true } });
 
