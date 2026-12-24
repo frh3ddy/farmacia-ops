@@ -128,3 +128,36 @@ describe('StockCountController.zero', () => {
     });
   });
 });
+
+describe('StockCountController Conteo general', () => {
+  const owner = { employee: { id: 'o1' }, currentLocation: { role: 'OWNER', locationId: 'lolita' } } as any;
+  const status = (p: Promise<unknown>) => p.then(() => 200, (e: any) => [e.status, e.getResponse().code]);
+
+  test('who may see and choose', () => {
+    assert({
+      given: 'the report, the list and changing the choice',
+      should: 'be OWNER only',
+      actual: (['report', 'list', 'setProfitChoice'] as const).map(roles),
+      expected: [['OWNER'], ['OWNER'], ['OWNER']],
+    });
+  });
+
+  test('the choice in the body', async () => {
+    const counts = { end: vi.fn(), setProfitChoice: vi.fn() };
+    const controller = new StockCountController(counts as any);
+    await controller.end('c1', {}, owner);
+    await controller.end('c1', { affectsProfit: true }, owner);
+
+    assert({
+      given: 'an end with no choice, with one, a text one, and a change with none',
+      should: 'pass the first two on and refuse the others',
+      actual: [
+        counts.end.mock.calls.map((c) => c[3]),
+        await status(controller.end('c1', { affectsProfit: 'true' as never }, owner)),
+        await status(controller.setProfitChoice('c1', {} as never, owner)),
+        counts.end.mock.calls.length + counts.setProfitChoice.mock.calls.length,
+      ],
+      expected: [[undefined, true], [400, 'INVALID_PROFIT_CHOICE'], [400, 'INVALID_PROFIT_CHOICE'], 2],
+    });
+  });
+});

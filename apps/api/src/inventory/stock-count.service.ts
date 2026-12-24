@@ -1,5 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { listLimit } from './list-limit';
+import { employeeNames } from './movement-list';
 import { PrismaService } from '../prisma/prisma.service';
 import { InventoryAdjustmentService, assertNoteLengths } from './inventory-adjustment.service';
 import { businessDay, daysUntilExpiry, parseBusinessDate } from './business-date';
@@ -65,6 +67,18 @@ class AlreadyCountedError extends Error {
   }
 }
 
+type UncountedRow = {
+  productId: string;
+  name: string;
+  units: number;
+  value: number;
+};
+
+const countNotFound = () => new NotFoundException({ code: 'STOCK_COUNT_NOT_FOUND', message: 'No hay un conteo con ese id en esta sucursal' });
+
+const stockOnly = () =>
+  new ConflictException({ code: 'STOCK_COUNT_STOCK_ONLY', message: 'Este conteo empezó antes del cambio y solo puede corregir existencias.' });
+
 /**
  * Conteo inicial (tasks/opening-count-epic.md): a store-wide recount of the stock
  * the migration loaded. While a count is open, each product counted at the store
@@ -81,7 +95,7 @@ export class StockCountService {
   async start(locationId: string, startedBy: string) {
     try {
       return await this.prisma.stockCount.create({
-        data: { locationId, openLocationId: locationId, startedBy },
+        data: { locationId, openLocationId: locationId, startedBy, canAffectProfit: true },
       });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
@@ -98,16 +112,151 @@ export class StockCountService {
       include: { _count: { select: { entries: true } } },
     });
     if (!count) return null;
-    const { _count, openLocationId: _open, ...rest } = count;
+    const { _count, openLocationId: _open, affectsProfit: _choice, uncountedAtEnd: _left, ...rest } = count;
     return { ...rest, countedProducts: _count.entries };
   }
 
-  async end(id: string, locationId: string, endedBy: string) {
-    const { count } = await this.prisma.stockCount.updateMany({
-      where: { id, openLocationId: locationId },
-      data: { openLocationId: null, endedAt: new Date(), endedBy },
+  /**
+   * Ends the count, dating all its differences now. `affectsProfit` turns them into
+   * count corrections (shrinkage and the P&L); without it, or from an app that sends
+   * nothing, they stay stock only. A repeat with the same choice does nothing.
+   */
+  async end(id: string, locationId: string, endedBy: string, affectsProfit?: boolean) {
+    await this.prisma.$transaction(async (tx) => {
+      const count = await this.locked(tx, id, locationId);
+      if (count.openLocationId === null) {
+        if (affectsProfit !== undefined && affectsProfit !== count.affectsProfit) {
+          throw new ConflictException({ code: 'STOCK_COUNT_ALREADY_ENDED', message: 'Este conteo ya terminó con la otra opción. Puedes cambiarla desde el reporte.' });
+        }
+        return;
+      }
+      if (affectsProfit && !count.canAffectProfit) throw stockOnly();
+      const endedAt = new Date();
+      const uncountedAtEnd = await this.uncountedRows(tx, id, locationId);
+      await tx.stockCount.update({
+        where: { id },
+        data: { openLocationId: null, endedAt, endedBy, affectsProfit: !!affectsProfit, uncountedAtEnd },
+      });
+      await tx.inventoryAdjustment.updateMany({ where: { stockCountId: id }, data: { effectiveDate: endedAt } });
+      if (affectsProfit) await this.retype(tx, id, true);
     });
-    if (count === 0) throw new NotFoundException('No hay un conteo inicial abierto con ese id en esta sucursal');
+  }
+
+  /** Changes the choice of an ended count, which rewrites the P&L of the day it ended. */
+  async setProfitChoice(id: string, locationId: string, affectsProfit: boolean, changedBy: string) {
+    await this.prisma.$transaction(async (tx) => {
+      const count = await this.locked(tx, id, locationId);
+      if (count.openLocationId !== null) {
+        throw new ConflictException({ code: 'STOCK_COUNT_OPEN', message: 'El conteo sigue abierto: la opción se elige al terminarlo.' });
+      }
+      if (affectsProfit && !count.canAffectProfit) throw stockOnly();
+      if (count.affectsProfit === affectsProfit) return;
+      await tx.stockCount.update({ where: { id }, data: { affectsProfit } });
+      await this.retype(tx, id, affectsProfit);
+      await tx.auditLog.create({
+        data: { employeeId: changedBy, locationId, action: 'SET_STOCK_COUNT_PROFIT', entityType: 'StockCount', entityId: id, details: { affectsProfit } },
+      });
+    });
+  }
+
+  /**
+   * What the count found, per product and in all, netted over recounts. `units` and
+   * `cost` are the change to stock (negative = missing); `netCost` is what it takes
+   * from profit if it affects profit. `unknownCost` marks units valued at 0.
+   */
+  async report(id: string, locationId: string) {
+    const count = await this.prisma.stockCount.findFirst({ where: { id, locationId } });
+    if (!count) throw countNotFound();
+    const [entries, adjustments] = await Promise.all([
+      this.prisma.stockCountEntry.findMany({ where: { stockCountId: id }, include: { product: { select: { name: true } } } }),
+      this.prisma.inventoryAdjustment.findMany({
+        // Counts from before adjustments were linked only reach theirs through the entry.
+        where: { OR: [{ stockCountId: id }, { stockCountEntry: { stockCountId: id } }] },
+        include: { product: { select: { name: true } }, consumptions: { select: { unitCost: true } } },
+      }),
+    ]);
+
+    const byProduct = new Map<string, { productId: string; name: string; units: number; cost: Prisma.Decimal; unknownCost: boolean }>();
+    for (const a of adjustments) {
+      const row = byProduct.get(a.productId) ?? { productId: a.productId, name: a.product.name, units: 0, cost: new Prisma.Decimal(0), unknownCost: false };
+      row.units += a.quantity;
+      row.cost = row.cost.add(a.quantity > 0 ? a.totalCost : a.totalCost.neg());
+      row.unknownCost ||= a.unitCost.isZero() || a.consumptions.some((c) => c.unitCost.isZero());
+      byProduct.set(a.productId, row);
+    }
+    const differences = [...byProduct.values()].filter((p) => p.units !== 0 || !p.cost.isZero()).sort((a, b) => a.name.localeCompare(b.name));
+    const sum = (rows: typeof differences) => rows.reduce((n, p) => n.add(p.cost), new Prisma.Decimal(0)).toNumber();
+    const missing = differences.filter((p) => p.units < 0);
+    const extra = differences.filter((p) => p.units > 0);
+
+    const open = count.openLocationId !== null;
+    const uncounted = open
+      ? await this.uncountedRows(this.prisma, id, locationId)
+      : (count.uncountedAtEnd as UncountedRow[] | null);
+    const zeroed = entries
+      .filter((e) => e.countedQuantity === 0)
+      .map((e) => ({ productId: e.productId, name: e.product.name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    return {
+      count: {
+        id,
+        locationId,
+        startedAt: count.startedAt,
+        endedAt: count.endedAt,
+        affectsProfit: open ? null : count.affectsProfit,
+        canAffectProfit: count.canAffectProfit,
+        complete: count.canAffectProfit,
+      },
+      totals: {
+        countedProducts: entries.length,
+        missingUnits: -missing.reduce((n, p) => n + p.units, 0) || 0,
+        missingCost: -sum(missing) || 0,
+        extraUnits: extra.reduce((n, p) => n + p.units, 0),
+        extraCost: sum(extra),
+        netCost: -sum(differences) || 0,
+        unknownCostProducts: differences.filter((p) => p.unknownCost).length,
+        uncountedProducts: uncounted?.length ?? null,
+        zeroedProducts: zeroed.length,
+      },
+      products: differences.map((p) => ({ ...p, cost: p.cost.toNumber() })),
+      uncounted,
+      zeroed,
+    };
+  }
+
+  /** The store's counts, newest first, the open one included. */
+  async list(locationId: string) {
+    const rows = await this.prisma.stockCount.findMany({
+      where: { locationId },
+      include: { _count: { select: { entries: true } } },
+      orderBy: [{ startedAt: 'desc' }, { id: 'desc' }],
+      take: listLimit(undefined),
+    });
+    const nameOf = await employeeNames(this.prisma, rows.map((r) => r.endedBy));
+    return rows.map((r) => ({
+      id: r.id,
+      locationId: r.locationId,
+      startedAt: r.startedAt,
+      endedAt: r.endedAt,
+      endedByName: nameOf(r.endedBy),
+      countedProducts: r._count.entries,
+      affectsProfit: r.openLocationId === null ? r.affectsProfit : null,
+      canAffectProfit: r.canAffectProfit,
+    }));
+  }
+
+  /** The store's count, its row held so counts, the end and a change of choice take turns. */
+  private async locked(tx: Prisma.TransactionClient, id: string, locationId: string) {
+    await tx.$queryRaw`SELECT id FROM "StockCount" WHERE id = ${id} FOR UPDATE`;
+    const count = await tx.stockCount.findFirst({ where: { id, locationId } });
+    if (!count) throw countNotFound();
+    return count;
+  }
+
+  private retype(tx: Prisma.TransactionClient, stockCountId: string, affectsProfit: boolean) {
+    const [from, to] = affectsProfit ? (['OPENING_COUNT', 'COUNT_CORRECTION'] as const) : (['COUNT_CORRECTION', 'OPENING_COUNT'] as const);
+    return tx.inventoryAdjustment.updateMany({ where: { stockCountId, type: from }, data: { type: to } });
   }
 
   /**
@@ -134,10 +283,10 @@ export class StockCountService {
     let committed;
     try {
       committed = await this.prisma.$transaction(async (tx) => {
-        const open = await tx.stockCount.findFirst({
-          where: { id, openLocationId: locationId },
-        });
-        if (!open) throw new BadRequestException('El conteo inicial ya terminó');
+        // Shared lock: the count can't end while this product is being counted.
+        const open = await tx.$queryRaw<unknown[]>`
+          SELECT id FROM "StockCount" WHERE id = ${id} AND "openLocationId" = ${locationId} FOR SHARE`;
+        if (!open.length) throw new BadRequestException('El conteo inicial ya terminó');
 
         const key = { stockCountId_productId: { stockCountId: id, productId } };
         if (input.onlyIfUncounted && (await tx.stockCountEntry.findUnique({ where: key }))) {
@@ -154,6 +303,7 @@ export class StockCountService {
                   locationId,
                   productId,
                   type: 'OPENING_COUNT',
+                  stockCountId: id,
                   quantity: change,
                   unitCost: input.unitCost,
                   adjustedBy: countedBy,
@@ -382,8 +532,9 @@ export class StockCountService {
    * Products with stock at the store that this count hasn't reached, largest value at cost first.
    * receivedAt: when stock was last added to them since the count started (stockAddedDuringCount), else null.
    */
-  async uncounted(id: string, locationId: string) {
-    const rows = await this.prisma.$queryRaw<
+  /** Stock on hand of the products the count has no entry for, most valuable first. */
+  private async uncountedRows(db: Prisma.TransactionClient, id: string, locationId: string): Promise<UncountedRow[]> {
+    const rows = await db.$queryRaw<
       Array<{
         productId: string;
         name: string;
@@ -400,10 +551,15 @@ export class StockCountService {
         )
       GROUP BY i."productId", p.name
       ORDER BY value DESC, p.name`;
+    return rows.map((r) => ({ ...r, value: Number(r.value) }));
+  }
+
+  async uncounted(id: string, locationId: string) {
+    const rows = await this.uncountedRows(this.prisma, id, locationId);
     const received = await this.stockAddedDuringCount(id, locationId);
     return rows.map((r) => ({
       ...r,
-      value: new Prisma.Decimal(r.value).toString(),
+      value: String(r.value),
       receivedAt: received.get(r.productId) ?? null,
     }));
   }

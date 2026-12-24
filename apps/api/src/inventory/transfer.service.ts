@@ -9,7 +9,8 @@ import { buildTransferLines, resolveQuantityReceived } from './transfer';
 import { Square, SquareClient, SquareError } from 'square';
 import { createSquareClient } from '../square/square-client';
 import { preferredMapping, sendInventoryChanges, type SquareSyncResult } from './square-sync';
-import { transferSuggestions } from './transfer-suggestions';
+import { stockPositions, transferSuggestions } from './transfer-suggestions';
+import { daysUntilExpiry, expiryDayStart } from './business-date';
 import { employeeNames } from './movement-list';
 
 type SquareReceipt = {
@@ -80,6 +81,23 @@ const withStatus = <S extends { transfers: { status: TransferStatus }[] }>(shipm
 /** A 400 with a stable code the phone can branch on. */
 const refusal = (code: string, message: string, extra: object = {}) =>
   new BadRequestException({ success: false, code, message, ...extra });
+
+interface ExpiredProduct { productId: string; productName: string; expiredUnits: number }
+
+/** 409 EXPIRED_STOCK: the single fields are the first product's, `products` has them all. */
+const expiredStock = (products: ExpiredProduct[]) =>
+  new ConflictException({
+    success: false,
+    code: 'EXPIRED_STOCK',
+    message: `No se puede enviar, saldrían unidades caducadas: ${products.map((p) => `${p.productName} (${p.expiredUnits})`).join(', ')}. Regístralas como caducadas antes de enviar.`,
+    ...products[0],
+    products,
+  });
+
+const expiredIn = (error: unknown): ExpiredProduct[] | null => {
+  const body = error instanceof HttpException ? (error.getResponse() as { code?: string; products?: ExpiredProduct[] }) : null;
+  return body?.code === 'EXPIRED_STOCK' ? body.products! : null;
+};
 
 /** Adds the product a refusal is about, so a batch says which item failed. */
 const named = (productId: string, error: unknown) =>
@@ -290,6 +308,35 @@ export class TransferService {
     return false;
   }
 
+  /**
+   * Each product's stock and first lot out at the origin, and its stock and weekly sales at the
+   * destination: what the suggestions know, for products added to a send by hand.
+   */
+  async positions(o: { fromLocationId: string; toLocationId?: string; productIds: string[] }) {
+    const { fromLocationId: origin, toLocationId } = o;
+    if (toLocationId && !(await this.prisma.location.findUnique({ where: { id: toLocationId } }))) {
+      throw new NotFoundException(`Location ${toLocationId} not found`);
+    }
+    const now = new Date();
+    const stores = toLocationId ? [origin, toLocationId] : [origin];
+    const byProduct = await stockPositions(this.prisma, { origin, stores, productIds: o.productIds, now });
+    return Object.fromEntries(
+      [...byProduct].map(([id, at]) => {
+        const here = at.find((r) => r.location_id === origin)!;
+        const there = at.find((r) => r.location_id === toLocationId);
+        return [id, {
+          sellable: here.sellable,
+          expired: here.expired,
+          firstLotDaysToExpiry: here.first_expiry ? daysUntilExpiry(here.first_expiry, now) : null,
+          firstLotQuantity: here.first_quantity ?? 0,
+          destination: there
+            ? { sellable: there.sellable, expired: there.expired, inTransit: there.in_transit, ratePerWeek: there.rate === null ? null : Math.round(there.rate * 7 * 10) / 10 }
+            : null,
+        }];
+      }),
+    );
+  }
+
   /** What a store can send to the others; see transferSuggestions. */
   suggestions(o: { fromLocationId: string; toLocationId?: string; productIds?: string[] }) {
     return transferSuggestions(this.prisma, o);
@@ -342,8 +389,17 @@ export class TransferService {
     const consumptions = outResult.consumptions ?? [];
     const sourceLots = await tx.inventory.findMany({
       where: { id: { in: consumptions.map((c) => c.inventoryId) } },
-      select: { id: true, receivedAt: true },
+      select: { id: true, receivedAt: true, expiryDate: true },
     });
+    // Lots are taken oldest received first, so any of them may be expired, not just the first.
+    // Throwing rolls the caller's transaction back, the units taken above included.
+    const expiredBefore = expiryDayStart(1);
+    const expired = new Set(sourceLots.filter((l) => l.expiryDate && l.expiryDate < expiredBefore).map((l) => l.id));
+    const expiredUnits = consumptions.reduce((n, c) => (expired.has(c.inventoryId) ? n + c.quantity : n), 0);
+    if (expiredUnits > 0) {
+      const { name } = await tx.product.findUniqueOrThrow({ where: { id: input.productId }, select: { name: true } });
+      throw expiredStock([{ productId: input.productId, productName: name, expiredUnits }]);
+    }
     const receivedAtById = new Map(sourceLots.map((l) => [l.id, l.receivedAt]));
 
     const transfer = await tx.transfer.create({
@@ -547,6 +603,7 @@ export class TransferService {
           },
         });
         const transfers = [];
+        const outdated: ExpiredProduct[] = [];
         // Stock is taken in product id order, so overlapping sends lock the origin's lots in the
         // same order instead of deadlocking.
         // ponytail: one transaction for up to 100 products holds those lots until it commits; a sale
@@ -554,12 +611,22 @@ export class TransferService {
         // smaller transactions if that shows up.
         const inLockOrder = [...items].sort((x, y) => (x.productId < y.productId ? -1 : x.productId > y.productId ? 1 : 0));
         for (const { productId, quantity } of inLockOrder) {
-          const { transfer } = await namingAsync(productId, () =>
-            this.shipIn(tx, { productId, quantity, fromLocationId: input.fromLocationId, toLocationId: input.toLocationId, createdBy: input.createdBy, shipmentId: shipment.id }, toLocation.name),
-          );
+          let transfer;
+          try {
+            ({ transfer } = await namingAsync(productId, () =>
+              this.shipIn(tx, { productId, quantity, fromLocationId: input.fromLocationId, toLocationId: input.toLocationId, createdBy: input.createdBy, shipmentId: shipment.id }, toLocation.name),
+            ));
+          } catch (error) {
+            // Go on, so one answer names every expired product; the throw below undoes them all.
+            const found = expiredIn(error);
+            if (!found) throw error;
+            outdated.push(...found);
+            continue;
+          }
           if (input.receiveOnSend) await this.receiveIn(tx, transfer, new Map(), input.createdBy);
           transfers.push(transfer);
         }
+        if (outdated.length) throw expiredStock(outdated);
         return transfers;
       }, { timeout: 60_000 });
     } catch (error) {

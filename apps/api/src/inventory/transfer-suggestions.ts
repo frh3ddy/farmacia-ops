@@ -29,7 +29,7 @@ const EXPIRY_CAP_DAYS = 60;
 export interface StockPosition {
   id: string; name: string; tracks: boolean; sold_only_at: string | null; discontinued: boolean;
   location_id: string; sellable: number; expired: number; rate: number | null; typical: number | null; cover: number;
-  paused: boolean; in_transit: number; first_expiry: Date | null;
+  paused: boolean; in_transit: number; first_expiry: Date | null; first_quantity: number | null;
 }
 
 /** What a store keeps for itself: max(⌈coverDays × rate⌉, typicalOnHand). Need is below it, spare above it. */
@@ -65,7 +65,7 @@ export async function stockPositions(
          : Prisma.sql`EXISTS (SELECT 1 FROM inv WHERE inv."productId" = p.id AND inv."locationId" = ${origin} AND inv.sellable > 0)`}
     ),
     first_lot AS (
-      SELECT DISTINCT ON ("productId") "productId", "expiryDate"
+      SELECT DISTINCT ON ("productId") "productId", "expiryDate", quantity
         FROM "Inventory"
        WHERE "locationId" = ${origin} AND quantity > 0 AND "productId" IN (SELECT id FROM products)
        ORDER BY "productId", "receivedAt", id
@@ -81,7 +81,7 @@ export async function stockPositions(
            COALESCE(cfg."coverDays", 14) AS cover,
            ps."productId" IS NOT NULL AS paused,
            COALESCE(t.units, 0) AS in_transit,
-           f."expiryDate" AS first_expiry
+           f."expiryDate" AS first_expiry, f.quantity AS first_quantity
       FROM products p
       CROSS JOIN (SELECT unnest(ARRAY[${Prisma.join(stores)}]::text[]) AS id) l
       LEFT JOIN inv ON inv."productId" = p.id AND inv."locationId" = l.id

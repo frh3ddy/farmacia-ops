@@ -241,3 +241,25 @@ describe('TransferController.suggestions limits', () => {
     });
   });
 });
+
+describe('TransferController.positions', () => {
+  test('the origin is the session store', async () => {
+    const service = { positions: vi.fn().mockResolvedValue({}) };
+    const controller = new TransferController(service as any);
+    const req = { employee: { id: 'e1' }, currentLocation: { role: 'MANAGER', locationId: 'centro' }, accessibleLocations: [{ locationId: 'centro', role: 'MANAGER', isActive: true }] } as any;
+    const status = (p: Promise<unknown>) => p.then(() => 200, (e: any) => e.getStatus());
+    await controller.positions({ toLocationId: 'norte', productIds: ['a'] }, req);
+
+    assert({
+      given: 'a manager asking positions, then with too many ids and with the origin as destination',
+      should: 'be OWNER/MANAGER, read from the session store and refuse the bad ones',
+      actual: [
+        Reflect.getMetadata('roles', TransferController.prototype.positions),
+        service.positions.mock.calls[0][0],
+        await status(controller.positions({ productIds: Array.from({ length: 101 }, (_, i) => `p${i}`) }, req)),
+        await status(controller.positions({ toLocationId: 'centro', productIds: ['a'] }, req)),
+      ],
+      expected: [['OWNER', 'MANAGER'], { fromLocationId: 'centro', toLocationId: 'norte', productIds: ['a'] }, 400, 400],
+    });
+  });
+});

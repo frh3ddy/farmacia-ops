@@ -1,6 +1,6 @@
 import { Injectable, Logger, BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { endOfBusinessDay } from './business-date';
+import { endOfBusinessDay, expiryDayStart } from './business-date';
 import { Prisma, AdjustmentType } from '@prisma/client';
 import { SquareClient } from 'square';
 import { createSquareClient } from '../square/square-client';
@@ -33,6 +33,8 @@ interface CreateAdjustmentInput {
   adjustedBy?: string;
   syncToSquare?: boolean; // Whether to sync this adjustment to Square
   clientRequestId?: string; // Dedup key for offline-queue replay (iOS)
+  stockCountId?: string; // Set by a Conteo only, never from a request body
+  skipExpiredLots?: boolean; // Removals: take from lots not yet expired only (a box opened by a sale)
   expiryDate?: Date; // Additions only: the new batch's caducidad (break-bulk carries the boxes')
 }
 
@@ -330,20 +332,24 @@ export class InventoryAdjustmentService {
       });
 
       previousTotal = batches.reduce((sum, b) => sum + b.quantity, 0);
-      if (quantityToRemove > previousTotal) {
+      // What can be taken: all of it, unless expired lots are to be left.
+      const expiredBefore = expiryDayStart(1);
+      const usable = input.skipExpiredLots ? batches.filter((b) => !b.expiryDate || b.expiryDate >= expiredBefore) : batches;
+      const available = usable.reduce((sum, b) => sum + b.quantity, 0);
+      if (quantityToRemove > available) {
         throw new BadRequestException({
           success: false,
           code: 'INSUFFICIENT_STOCK',
-          message: `No hay suficientes existencias: se pidieron ${quantityToRemove} y hay ${previousTotal}`,
+          message: `No hay suficientes existencias: se pidieron ${quantityToRemove} y hay ${available}`,
           productId: input.productId,
           requested: quantityToRemove,
-          available: previousTotal,
+          available,
         });
       }
 
       // Calculate FIFO consumption
       let remainingToConsume = quantityToRemove;
-      for (const batch of batches) {
+      for (const batch of usable) {
         if (remainingToConsume <= 0) break;
 
         const quantityFromBatch = Math.min(batch.quantity, remainingToConsume);
@@ -377,6 +383,7 @@ export class InventoryAdjustmentService {
           effectiveDate: input.effectiveDate || new Date(),
           adjustedBy: input.adjustedBy,
           clientRequestId: input.clientRequestId,
+          stockCountId: input.stockCountId,
         },
       });
 
@@ -490,6 +497,7 @@ export class InventoryAdjustmentService {
           effectiveDate: input.effectiveDate || new Date(),
           adjustedBy: input.adjustedBy,
           clientRequestId: input.clientRequestId,
+          stockCountId: input.stockCountId,
         },
       });
 
@@ -560,14 +568,16 @@ export class InventoryAdjustmentService {
 
   /** Pushes a committed adjustment to Square and records the outcome on it. */
   private async recordSquareSync(adjustment: {
-    id: string; locationId: string; productId: string; quantity: number; type: AdjustmentType;
+    id: string; locationId: string; productId: string; quantity: number; type: AdjustmentType; stockCountId?: string | null;
   }): Promise<{ synced: boolean; error?: string }> {
     const result = await this.syncToSquare(
       adjustment.id,
       adjustment.locationId,
       adjustment.productId,
       adjustment.quantity,
-      adjustment.type
+      // A count's adjustment is a count to Square even once retyped to affect profit:
+      // a retry must send the same move, not waste.
+      adjustment.stockCountId ? 'OPENING_COUNT' : adjustment.type
     );
     await this.prisma.inventoryAdjustment.update({
       where: { id: adjustment.id },

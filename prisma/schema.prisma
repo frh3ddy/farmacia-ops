@@ -746,12 +746,16 @@ model InventoryAdjustment {
 
   saleReturnItem  SaleReturnItem?
   stockCountEntry StockCountEntry?
+  /// The count that made it: every recount's, where the entry only links the last.
+  stockCountId    String?
+  stockCount      StockCount?      @relation(fields: [stockCountId], references: [id])
 
   @@index([locationId])
   @@index([productId])
   @@index([type])
   @@index([adjustedAt])
   @@index([effectiveDate])
+  @@index([stockCountId])
 }
 
 enum AdjustmentType {
@@ -1395,9 +1399,16 @@ model StockCount {
   startedBy      String?
   endedAt        DateTime?
   endedBy        String?
+  /// Chosen at the end: its differences are count corrections (in shrinkage and the P&L), not OPENING_COUNT.
+  affectsProfit   Boolean @default(false)
+  /// False for counts started before adjustments were linked to them: stock only for good.
+  canAffectProfit Boolean @default(false)
+  /// The products nobody counted, as the report showed them when it ended.
+  uncountedAtEnd  Json?
 
-  location Location          @relation(fields: [locationId], references: [id])
-  entries  StockCountEntry[]
+  location    Location              @relation(fields: [locationId], references: [id])
+  entries     StockCountEntry[]
+  adjustments InventoryAdjustment[]
 
   @@index([locationId])
 }
