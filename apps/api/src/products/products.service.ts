@@ -1743,7 +1743,7 @@ export class ProductsService {
         SELECT "productId", "changeXid", true FROM "ProductRemoval"
       ) stamped
       WHERE (xid, id) > (${from.after.xid.toString()}::xid8, ${from.after.id})
-      ORDER BY xid, id
+      ORDER BY stamped.xid, stamped.id -- the column (xid8), not the xid::text output name: text order puts 100 before 9
       LIMIT ${limit + 1}
     `;
     const hasMore = rows.length > limit;
