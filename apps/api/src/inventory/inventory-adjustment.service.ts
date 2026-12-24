@@ -33,6 +33,7 @@ interface CreateAdjustmentInput {
   adjustedBy?: string;
   syncToSquare?: boolean; // Whether to sync this adjustment to Square
   clientRequestId?: string; // Dedup key for offline-queue replay (iOS)
+  stockCountId?: string; // Set by a Conteo only, never from a request body
   expiryDate?: Date; // Additions only: the new batch's caducidad (break-bulk carries the boxes')
 }
 
@@ -377,6 +378,7 @@ export class InventoryAdjustmentService {
           effectiveDate: input.effectiveDate || new Date(),
           adjustedBy: input.adjustedBy,
           clientRequestId: input.clientRequestId,
+          stockCountId: input.stockCountId,
         },
       });
 
@@ -490,6 +492,7 @@ export class InventoryAdjustmentService {
           effectiveDate: input.effectiveDate || new Date(),
           adjustedBy: input.adjustedBy,
           clientRequestId: input.clientRequestId,
+          stockCountId: input.stockCountId,
         },
       });
 
@@ -560,14 +563,16 @@ export class InventoryAdjustmentService {
 
   /** Pushes a committed adjustment to Square and records the outcome on it. */
   private async recordSquareSync(adjustment: {
-    id: string; locationId: string; productId: string; quantity: number; type: AdjustmentType;
+    id: string; locationId: string; productId: string; quantity: number; type: AdjustmentType; stockCountId?: string | null;
   }): Promise<{ synced: boolean; error?: string }> {
     const result = await this.syncToSquare(
       adjustment.id,
       adjustment.locationId,
       adjustment.productId,
       adjustment.quantity,
-      adjustment.type
+      // A count's adjustment is a count to Square even once retyped to affect profit:
+      // a retry must send the same move, not waste.
+      adjustment.stockCountId ? 'OPENING_COUNT' : adjustment.type
     );
     await this.prisma.inventoryAdjustment.update({
       where: { id: adjustment.id },

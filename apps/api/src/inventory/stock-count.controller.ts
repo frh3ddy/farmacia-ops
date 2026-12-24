@@ -1,10 +1,16 @@
-import { Body, Controller, Get, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { AuthGuard, LocationGuard, Roles, RoleGuardedRequest, assertActingAtOwnStore } from '../auth/guards/auth.guard';
 import { readableSync } from '../square/square-sync-reason';
 import { CountLotInput, StockCountService } from './stock-count.service';
 
 /** The store asked for (LocationGuard checked access), else the session's. */
 const storeOf = (req: { currentLocation: { locationId: string } }, locationId?: string) => locationId || req.currentLocation.locationId;
+
+function assertChoice(affectsProfit: unknown) {
+  if (typeof affectsProfit !== 'boolean') {
+    throw new BadRequestException({ code: 'INVALID_PROFIT_CHOICE', message: 'Elige si las diferencias solo corrigen existencias o afectan la utilidad' });
+  }
+}
 
 /** Conteo inicial (tasks/opening-count-epic.md). The owner starts and ends it; managers count. */
 @Controller('inventory/stock-counts')
@@ -29,9 +35,31 @@ export class StockCountController {
 
   @Post(':id/end')
   @Roles('OWNER')
-  async end(@Param('id') id: string, @Body() body: { locationId?: string }, @Req() req: RoleGuardedRequest) {
-    await this.counts.end(id, storeOf(req, body?.locationId), req.employee.id);
+  async end(@Param('id') id: string, @Body() body: { locationId?: string; affectsProfit?: boolean }, @Req() req: RoleGuardedRequest) {
+    // App versions already in the stores send no choice: stock only.
+    if (body?.affectsProfit !== undefined) assertChoice(body.affectsProfit);
+    await this.counts.end(id, storeOf(req, body?.locationId), req.employee.id, body?.affectsProfit);
     return { success: true };
+  }
+
+  @Post(':id/profit-choice')
+  @Roles('OWNER')
+  async setProfitChoice(@Param('id') id: string, @Body() body: { locationId?: string; affectsProfit: boolean }, @Req() req: RoleGuardedRequest) {
+    assertChoice(body?.affectsProfit);
+    await this.counts.setProfitChoice(id, storeOf(req, body.locationId), body.affectsProfit, req.employee.id);
+    return { success: true };
+  }
+
+  @Get()
+  @Roles('OWNER')
+  async list(@Query('locationId') locationId: string | undefined, @Req() req: RoleGuardedRequest) {
+    return { success: true, data: await this.counts.list(storeOf(req, locationId)) };
+  }
+
+  @Get(':id/report')
+  @Roles('OWNER')
+  async report(@Param('id') id: string, @Query('locationId') locationId: string | undefined, @Req() req: RoleGuardedRequest) {
+    return { success: true, data: await this.counts.report(id, storeOf(req, locationId)) };
   }
 
   @Post(':id/entries')
