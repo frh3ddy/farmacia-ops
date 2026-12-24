@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { InventoryAdjustmentService } from './inventory-adjustment.service';
 import { looseUnitsFromBoxes, costPerLooseUnit } from './break-bulk';
+import { expiryDayStart } from './business-date';
 
 export interface BreakBulkInput {
   boxProductId: string;
@@ -127,6 +128,8 @@ export class BreakBulkService {
         JOIN "Inventory" i ON i."productId" = p.id
         WHERE k."looseProductId" = ${looseProductId} AND p.quantity > 0
           AND i."locationId" = ${locationId} AND i.quantity > 0
+          -- A sale never opens an expired box; Abrir caja by hand still can.
+          AND (i."expiryDate" IS NULL OR i."expiryDate" >= ${expiryDayStart(1)})
         GROUP BY p.id, p.quantity
         ORDER BY MIN(i."expiryDate") ASC NULLS LAST, MIN(i."receivedAt") ASC, p.id ASC
         LIMIT 1`;
@@ -146,6 +149,7 @@ export class BreakBulkService {
         notes: input.requestKey,
         adjustedBy: 'SYSTEM',
         clientRequestId: key,
+        skipExpiredLots: true,
       });
       return { boxesOpened: boxQuantity, boxProductId: box.id, looseUnitsCreated: looseUnits, costPerLooseUnit: unitCost, ids: [outResult.adjustment.id, inResult.adjustment.id] };
     });
@@ -199,6 +203,7 @@ export class BreakBulkService {
       notes,
       adjustedBy,
       clientRequestId: requestKey('out'),
+      skipExpiredLots: input.skipExpiredLots,
     }, tx);
 
     const unitCost = costPerLooseUnit(Number(outResult.adjustment.totalCost), input.looseUnits);
@@ -251,4 +256,5 @@ type OpenBoxesInput = Pick<BreakBulkInput, 'boxProductId' | 'locationId' | 'boxQ
   looseUnits: number;
   reason: string;
   clientRequestId?: string;
+  skipExpiredLots?: boolean;
 };
