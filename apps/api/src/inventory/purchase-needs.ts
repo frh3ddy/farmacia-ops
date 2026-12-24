@@ -4,11 +4,14 @@ import { stockAlertSettingsOf } from '../stock-alerts/stock-alert-settings';
 import { needOf, stockPositions, transferSuggestions } from './transfer-suggestions';
 
 type Level = 'low' | 'out';
+/** Who to order it from and what they last charged, in pesos (per product, not per store). */
+export interface NeedSupplier { id: string; name: string; cost: number }
 interface Alert { level: Level; priority: number }
 
 /** A row at a store that orders from suppliers: for itself and for the stores that buy through it. */
 export interface PurchaseNeed {
   product: { id: string; name: string };
+  supplier: NeedSupplier | null;
   /** The most urgent across this store and the ones it buys for. */
   level: Level;
   priority: number;
@@ -22,11 +25,29 @@ export interface PurchaseNeed {
 /** A row at a store that buys through another: what that store sends now and what it orders for it. */
 export interface PurchaseNeedThroughReceiving {
   product: { id: string; name: string };
+  supplier: NeedSupplier | null;
   level: Level;
   priority: number;
   need: number;
   receivingSends: number;
   receivingOrders: number;
+}
+
+/** Per product, among active suppliers: the preferred one, else the only one, else the one last received from. */
+async function suppliersOf(prisma: PrismaClient, productIds: string[]) {
+  const where = { productId: { in: productIds }, supplier: { isActive: true } };
+  const [links, received] = await Promise.all([
+    prisma.supplierProduct.findMany({ where, include: { supplier: { select: { name: true } } } }),
+    prisma.inventoryReceiving.findMany({ where, orderBy: { receivedAt: 'desc' }, distinct: ['productId'], select: { productId: true, supplierId: true } }),
+  ]);
+  const lastFrom = new Map(received.map((r) => [r.productId, r.supplierId]));
+  const found = new Map<string, NeedSupplier>();
+  for (const id of productIds) {
+    const own = links.filter((l) => l.productId === id);
+    const pick = own.find((l) => l.isPreferred) ?? (own.length === 1 ? own[0] : own.find((l) => l.supplierId === lastFrom.get(id)));
+    if (pick) found.set(id, { id: pick.supplierId, name: pick.supplier.name, cost: Number(pick.cost) });
+  }
+  return found;
 }
 
 /**
@@ -63,6 +84,8 @@ export async function purchaseNeeds(prisma: PrismaClient, locationId: string, o:
   const sends = (productId: string, to: string) => sent.suggestions.find((s) => s.product.id === productId && s.toLocationId === to)?.suggested ?? 0;
   const needAt = (productId: string, store: string) => Math.max(0, needOf(positions.get(productId)!.find((p) => p.location_id === store)!));
   const productOf = (id: string) => ({ id, name: positions.get(id)![0].name });
+  const suppliers = await suppliersOf(prisma, ids);
+  const supplierOf = (id: string) => suppliers.get(id) ?? null;
 
   const urgency = (id: string): Alert => {
     const found = stores.map((s) => alerts.get(s)!.get(id)).filter((a): a is Alert => !!a);
@@ -75,7 +98,7 @@ export async function purchaseNeeds(prisma: PrismaClient, locationId: string, o:
     const rows: PurchaseNeedThroughReceiving[] = ids.map((id) => {
       const need = needAt(id, locationId);
       const receivingSends = Math.min(sends(id, locationId), need);
-      return { product: productOf(id), ...urgency(id), need, receivingSends, receivingOrders: need - receivingSends };
+      return { product: productOf(id), supplier: supplierOf(id), ...urgency(id), need, receivingSends, receivingOrders: need - receivingSends };
     });
     return { receivingLocationId, suppliesLocationIds, rows: byUrgency(rows) };
   }
@@ -90,7 +113,7 @@ export async function purchaseNeeds(prisma: PrismaClient, locationId: string, o:
         const fromSpare = Math.min(sends(id, s), need);
         return { locationId: s, need, fromSpare, toOrder: need - fromSpare };
       });
-    return { product: productOf(id), ...urgency(id), needHere, forOthers, toOrderTotal: needHere + forOthers.reduce((n, f) => n + f.toOrder, 0) };
+    return { product: productOf(id), supplier: supplierOf(id), ...urgency(id), needHere, forOthers, toOrderTotal: needHere + forOthers.reduce((n, f) => n + f.toOrder, 0) };
   });
   return { receivingLocationId, suppliesLocationIds, rows: byUrgency(rows) };
 }
