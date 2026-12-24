@@ -74,6 +74,9 @@ type UncountedRow = {
   value: number;
 };
 
+/** Ending a count, or changing its choice, waits for the counts in flight (each up to Prisma's 5 s). */
+const CHOICE_TIMEOUT = { timeout: 30_000, maxWait: 10_000 };
+
 const countNotFound = () => new NotFoundException({ code: 'STOCK_COUNT_NOT_FOUND', message: 'No hay un conteo con ese id en esta sucursal' });
 
 const stockOnly = () =>
@@ -139,7 +142,7 @@ export class StockCountService {
       });
       await tx.inventoryAdjustment.updateMany({ where: { stockCountId: id }, data: { effectiveDate: endedAt } });
       if (affectsProfit) await this.retype(tx, id, true);
-    });
+    }, CHOICE_TIMEOUT);
   }
 
   /** Changes the choice of an ended count, which rewrites the P&L of the day it ended. */
@@ -156,7 +159,7 @@ export class StockCountService {
       await tx.auditLog.create({
         data: { employeeId: changedBy, locationId, action: 'SET_STOCK_COUNT_PROFIT', entityType: 'StockCount', entityId: id, details: { affectsProfit } },
       });
-    });
+    }, CHOICE_TIMEOUT);
   }
 
   /**
@@ -528,10 +531,6 @@ export class StockCountService {
       ORDER BY 2 ASC NULLS LAST, 3 ASC NULLS FIRST`;
   }
 
-  /**
-   * Products with stock at the store that this count hasn't reached, largest value at cost first.
-   * receivedAt: when stock was last added to them since the count started (stockAddedDuringCount), else null.
-   */
   /** Stock on hand of the products the count has no entry for, most valuable first. */
   private async uncountedRows(db: Prisma.TransactionClient, id: string, locationId: string): Promise<UncountedRow[]> {
     const rows = await db.$queryRaw<
@@ -554,6 +553,10 @@ export class StockCountService {
     return rows.map((r) => ({ ...r, value: Number(r.value) }));
   }
 
+  /**
+   * Products with stock at the store that this count hasn't reached, largest value at cost first.
+   * receivedAt: when stock was last added to them since the count started (stockAddedDuringCount), else null.
+   */
   async uncounted(id: string, locationId: string) {
     const rows = await this.uncountedRows(this.prisma, id, locationId);
     const received = await this.stockAddedDuringCount(id, locationId);
