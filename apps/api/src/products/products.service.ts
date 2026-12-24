@@ -1313,11 +1313,50 @@ export class ProductsService {
     this.logger.log(`[PRODUCT] Updated Square item ${parentItemId} (via variations ${variationIds.join(', ')})`);
   }
 
+  /**
+   * The list row's view of each linked medication, for one page in a single query:
+   * definitionId -> the `medicationDefinition` and `generatedName` GET /products/:id sends
+   * (without productCount, which would be a count per row).
+   */
+  private async medicationReadouts(definitionIds: (string | null)[]) {
+    const ids = [...new Set(definitionIds.filter((id): id is string => !!id))];
+    const found = ids.length
+      ? await this.prisma.medicationDefinition.findMany({
+          where: { id: { in: ids } },
+          include: { ingredients: { include: { activeIngredient: true }, orderBy: { order: 'asc' } } },
+        })
+      : [];
+    return new Map(
+      found.map((d) => {
+        const substances: Substance[] = d.ingredients.map((i) => ({
+          name: i.activeIngredient.name,
+          value: i.concentrationValue !== null ? Number(i.concentrationValue) : null,
+          unit: i.concentrationUnit,
+          order: i.order,
+        }));
+        return [
+          d.id,
+          {
+            medicationDefinition: {
+              id: d.id,
+              name: d.name,
+              form: d.form,
+              route: d.route,
+              strength: d.strength,
+              ingredients: substances.map(({ name, value, unit, order }) => ({ name, concentrationValue: value, concentrationUnit: unit, order })),
+            },
+            generatedName: substances.length ? deriveName(substances, d.form) : null,
+          },
+        ] as const;
+      }),
+    );
+  }
+
   /** A medication definition with its ingredients as the Substance[] the derived names are built from. */
   private async medicationSubstances(definitionId: string) {
     const definition = await this.prisma.medicationDefinition.findUnique({
       where: { id: definitionId },
-      include: { ingredients: { include: { activeIngredient: true } } },
+      include: { ingredients: { include: { activeIngredient: true }, orderBy: { order: 'asc' } } },
     });
     if (!definition) return null;
     const substances: Substance[] = definition.ingredients.map((i) => ({
@@ -1890,6 +1929,7 @@ export class ProductsService {
     ]);
 
     const alerts = locationId ? await stockAlerts(this.prisma, locationId, products.map((p) => p.id)) : null;
+    const medications = await this.medicationReadouts(products.map((p) => p.medicationDefinitionId));
 
     // Transform products to include computed fields
     const transformedProducts = (rankedIds ? sortByIdOrder(products, rankedIds) : products).map((product) => {
@@ -1905,6 +1945,8 @@ export class ProductsService {
 
       return {
         ...row,
+        medicationDefinition: medications.get(row.medicationDefinitionId ?? '')?.medicationDefinition ?? null,
+        generatedName: medications.get(row.medicationDefinitionId ?? '')?.generatedName ?? null,
         looseProductId: looseLinks[0]?.looseProductId ?? null,
         sellingPrice: mapping ? this.fromCents(Number(mapping.priceCents)) : null,
         currency: mapping?.currency || CURRENCY,
