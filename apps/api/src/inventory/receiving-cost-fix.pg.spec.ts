@@ -4,6 +4,7 @@
  * lost from it, and the supplier's cost all follow the corrected cost.
  */
 import { assert } from 'riteway/vitest';
+import { ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { startPostgres } from '../testing/pglite';
 import { PrismaService } from '../prisma/prisma.service';
@@ -196,6 +197,118 @@ describe('InventoryReceivingService.correctCost', () => {
       should: 'refuse it',
       actual: errors.every(Boolean),
       expected: true,
+    });
+  });
+});
+
+describe('InventoryReceivingService.previewCostCorrection', () => {
+  /** Everything a correction writes for this receiving, to compare before and after. */
+  async function state(r: Awaited<ReturnType<typeof received>>) {
+    const [receiving, sales, adjustments, link, logs] = await Promise.all([
+      prisma.inventoryReceiving.findUniqueOrThrow({ where: { id: r.receivingId } }),
+      prisma.sale.findMany({ where: { locationId: r.locationId } }),
+      prisma.inventoryAdjustment.findMany({ where: { locationId: r.locationId } }),
+      prisma.supplierProduct.findUniqueOrThrow({ where: { supplierId_productId: { supplierId: r.supplierId, productId: r.productId } } }),
+      prisma.auditLog.count({ where: { entityId: r.receivingId } }),
+    ]);
+    const sum = (rows: { totalCost: Prisma.Decimal }[]) => rows.reduce((n, row) => n + Number(row.totalCost), 0);
+    const batches = await prisma.inventory.findMany({ where: { locationId: r.locationId } });
+    const units = batches.reduce((n, b) => n + b.quantity, 0);
+    return {
+      receiving: [num(receiving.unitCost), num(receiving.totalCost)],
+      salesCost: sum(sales),
+      lossCost: sum(adjustments),
+      supplierCost: num(link.cost),
+      productCost: batches.reduce((n, b) => n + b.quantity * Number(b.unitCost), 0) / units,
+      logs,
+    };
+  }
+  const round = (n: number) => Math.round(n * 1e6) / 1e6;
+
+  test('previews, then corrects', async () => {
+    const r = await received(62.67);
+    await sell(r, 2);
+    await sell(r, 1);
+    await takeOut(r, 1, 'DAMAGE');
+    await prisma.inventory.create({
+      data: { locationId: r.locationId, productId: r.productId, quantity: 2, receivedAt: new Date(), unitCost: 62.67, splitFromId: r.batchId, splitInitialQuantity: 2 },
+    });
+    const before = await state(r);
+    const preview = await service.previewCostCorrection(r.receivingId, 26.71);
+    const untouched = await state(r);
+    await service.correctCost(r.receivingId, 26.71);
+    const after = await state(r);
+
+    assert({
+      given: 'a preview of a correction',
+      should: 'write nothing',
+      actual: untouched,
+      expected: before,
+    });
+    assert({
+      given: 'the same correction saved afterwards',
+      should: 'move every amount exactly as previewed',
+      actual: [
+        [preview.receiving.oldUnitCost, preview.receiving.oldTotal],
+        [preview.receiving.newUnitCost, preview.receiving.newTotal],
+        round(preview.sales.costDelta),
+        round(preview.adjustments.costDelta),
+        [preview.supplier?.oldCost, preview.supplier?.newCost, preview.supplier?.changes],
+        [round(preview.product!.oldCost!), round(preview.product!.newCost!)],
+      ],
+      expected: [
+        before.receiving,
+        after.receiving,
+        round(after.salesCost - before.salesCost),
+        round(after.lossCost - before.lossCost),
+        [before.supplierCost, after.supplierCost, true],
+        [round(before.productCost), round(after.productCost)],
+      ],
+    });
+    assert({
+      given: 'two sales and one loss from the batch',
+      should: 'count them and their units',
+      actual: [preview.sales.units, preview.sales.salesCount, preview.adjustments.units, preview.adjustments.count, preview.blocked],
+      expected: [3, 2, 1, 1, null],
+    });
+  });
+
+  test('a later receiving from the supplier', async () => {
+    const r = await received(62.67);
+    await service.receiveInventory({ locationId: r.locationId, productId: r.productId, supplierId: r.supplierId, quantity: 5, unitCost: 27 });
+    const { supplier } = await service.previewCostCorrection(r.receivingId, 26.71);
+
+    assert({
+      given: 'a receiving older than a later one from the same supplier',
+      should: "show the supplier's cost as not changing",
+      actual: [supplier?.oldCost, supplier?.newCost, supplier?.changes],
+      expected: [27, 27, false],
+    });
+  });
+
+  test('a correction the save would refuse', async () => {
+    const r = await received(62.67);
+    await takeOut(r, 1, 'BREAK_BULK_OUT');
+    const { blocked } = await service.previewCostCorrection(r.receivingId, 26.71);
+    const refusal = await service.correctCost(r.receivingId, 26.71).then(() => null, (e: ConflictException) => e.getResponse());
+
+    assert({
+      given: 'units already opened into pieces',
+      should: 'say so with the same code and message the save answers',
+      actual: [blocked?.code, blocked],
+      expected: ['RECEIVING_COST_LOCKED', refusal],
+    });
+  });
+
+  test('a cost that is not a valid number', async () => {
+    const r = await received(62.67);
+    const errors = await Promise.all([-1, Number.NaN].map((c) => service.previewCostCorrection(r.receivingId, c).then(() => null, (e: Error) => e.message)));
+
+    assert({
+      given: 'a negative or non-numeric cost',
+      should: 'refuse it as the save does',
+      actual: errors,
+      expected: Array(2).fill('El costo debe ser un número igual o mayor que 0'),
     });
   });
 });
