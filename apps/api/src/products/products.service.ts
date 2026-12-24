@@ -1356,7 +1356,7 @@ export class ProductsService {
   private async medicationSubstances(definitionId: string) {
     const definition = await this.prisma.medicationDefinition.findUnique({
       where: { id: definitionId },
-      include: { ingredients: { include: { activeIngredient: true } } },
+      include: { ingredients: { include: { activeIngredient: true }, orderBy: { order: 'asc' } } },
     });
     if (!definition) return null;
     const substances: Substance[] = definition.ingredients.map((i) => ({
