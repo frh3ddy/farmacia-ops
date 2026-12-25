@@ -99,9 +99,14 @@ describe('setReceivingPlan', () => {
 
   test('the one-store PATCH', async () => {
     const s = await stores();
-    await updateStockAlertSettings(prisma, s.a, { receivingLocationId: null });
+    const code = await updateStockAlertSettings(prisma, s.a, { receivingLocationId: null } as never).then(() => 'done', (e) => e.getResponse().code);
 
-    assert({ given: 'the old per-store change', should: 'work as before', actual: (await receivingPlan(prisma)).stores.map((x) => x.receivingLocationId), expected: [null, null, s.b] });
+    assert({
+      given: 'the old per-store way to set who receives',
+      should: 'refuse it and leave the plan as it was',
+      actual: [code, (await receivingPlan(prisma)).stores.map((x) => x.receivingLocationId)],
+      expected: ['RECEIVING_STORE_NOT_HERE', [null, null, s.b]],
+    });
   });
 });
 
