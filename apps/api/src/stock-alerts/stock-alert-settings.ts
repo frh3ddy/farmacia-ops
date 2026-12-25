@@ -14,7 +14,7 @@ const RANGES = {
 } as const;
 type NumberSetting = keyof typeof RANGES;
 
-export type StockAlertSettingsPatch = Partial<Record<NumberSetting, number>> & { receivingLocationId?: string | null; receivingReviewed?: true };
+export type StockAlertSettingsPatch = Partial<Record<NumberSetting, number>> & { receivingReviewed?: true };
 
 /**
  * A store's stock alert settings (defaults when it has no row), the store its
@@ -51,13 +51,14 @@ async function reviewedOf(prisma: PrismaClient, row: { receivingReviewedAt: Date
 }
 
 /**
- * Changes a store's settings; fields not sent are kept. A receiving store
- * buys for itself (one level only: no chains). Changing what the alert reads
- * re-sends the store's products to the phones (DB trigger). Confirming
- * (`receivingReviewed: true`) or sending `receivingLocationId` marks who
- * receives as reviewed by `by` in every open store: it's one business-wide choice.
+ * Changes a store's settings; fields not sent are kept. Changing what the alert
+ * reads re-sends the store's products to the phones (DB trigger). Who receives
+ * from suppliers is one business-wide choice: set it with `setReceivingPlan`.
+ * Confirming it (`receivingReviewed: true`) marks it reviewed by `by` in every
+ * open store.
  */
 export async function updateStockAlertSettings(prisma: PrismaClient, locationId: string, patch: StockAlertSettingsPatch, by?: string) {
+  if (patch && 'receivingLocationId' in patch) throw new BadRequestException({ code: 'RECEIVING_STORE_NOT_HERE', message: 'La sucursal que recibe se elige para todo el negocio' });
   if (patch?.receivingReviewed !== undefined && patch.receivingReviewed !== true) throw new BadRequestException('receivingReviewed solo puede ser true');
   const data: StockAlertSettingsPatch = {};
   for (const key of Object.keys(RANGES) as NumberSetting[]) {
@@ -67,22 +68,10 @@ export async function updateStockAlertSettings(prisma: PrismaClient, locationId:
     if (!Number.isInteger(value) || value < min || value > max) throw new BadRequestException(`${key} debe ser un número entero entre ${min} y ${max}`);
     data[key] = value;
   }
-  if (patch?.receivingLocationId !== undefined) {
-    const to = patch.receivingLocationId;
-    if (to !== null) {
-      if (typeof to !== 'string' || !to) throw new BadRequestException('Sucursal no válida');
-      if (to === locationId) throw new BadRequestException('Una sucursal no puede recibir por sí misma');
-      const target = await prisma.location.findUnique({ where: { id: to }, select: { isActive: true, stockAlertSettings: { select: { receivingLocationId: true } } } });
-      if (!target?.isActive) throw new BadRequestException('Sucursal no encontrada');
-      if (target.stockAlertSettings?.receivingLocationId) throw new BadRequestException('Esa sucursal compra a través de otra');
-      if (await prisma.stockAlertSettings.count({ where: { receivingLocationId: locationId } })) throw new BadRequestException('Otras sucursales compran a través de esta');
-    }
-    data.receivingLocationId = to;
-  }
   await prisma.stockAlertSettings.upsert({ where: { locationId }, create: { locationId, ...data }, update: data });
-  if (patch?.receivingReviewed || patch?.receivingLocationId !== undefined) {
+  if (patch?.receivingReviewed) {
     const mark = { receivingReviewedAt: new Date(), receivingReviewedBy: by ?? null };
-    const open = await prisma.location.findMany({ where: { isActive: true }, select: { id: true } });
+    const open = await prisma.location.findMany({ where: { isActive: true }, select: { id: true }, orderBy: { id: 'asc' } });
     await prisma.$transaction(open.map(({ id }) => prisma.stockAlertSettings.upsert({ where: { locationId: id }, create: { locationId: id, ...mark }, update: mark })));
   }
   return stockAlertSettingsOf(prisma, locationId);

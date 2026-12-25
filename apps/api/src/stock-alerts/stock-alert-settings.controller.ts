@@ -20,7 +20,7 @@ export class StockAlertSettingsController {
     return { success: true, data: await stockAlertSettingsOf(this.prisma, store) };
   }
 
-  /** PATCH /inventory/stock-alert-settings { locationId?, coverDays?, windowDays?, noSalesMinDays?, …, receivingLocationId?, receivingReviewed? } — receiving choices mark it reviewed business-wide */
+  /** PATCH /inventory/stock-alert-settings { locationId?, coverDays?, windowDays?, noSalesMinDays?, …, receivingReviewed? } — who receives is set with PUT /inventory/receiving-plan */
   @Patch()
   @Roles('OWNER')
   async update(@Body() body: StockAlertSettingsPatch & { locationId?: string }, @Req() req: GuardedRequest) {
