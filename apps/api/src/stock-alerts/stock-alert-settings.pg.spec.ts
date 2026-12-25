@@ -17,6 +17,8 @@ beforeAll(async () => {
 afterAll(() => stop?.());
 
 const store = async (name = 'Ajustes') => (await prisma.location.create({ data: { squareId: `SQ-${Math.random()}`, name } })).id;
+const buysThrough = (locationId: string, receivingLocationId: string | null) =>
+  prisma.stockAlertSettings.upsert({ where: { locationId }, create: { locationId, receivingLocationId }, update: { receivingLocationId } });
 const refusal = (promise: Promise<unknown>) => promise.then(() => 'done', (e: Error) => e.message);
 
 describe('stockAlertSettingsOf', () => {
@@ -60,7 +62,7 @@ describe('updateStockAlertSettings', () => {
   test('the store that receives from suppliers', async () => {
     const hub = await store('Centro');
     const other = await store('Norte');
-    await updateStockAlertSettings(prisma, other, { receivingLocationId: hub });
+    await buysThrough(other, hub);
     assert({
       given: 'a store whose supplier orders go through another',
       should: 'say so on that store, and list it on the receiving store',
@@ -69,40 +71,31 @@ describe('updateStockAlertSettings', () => {
     });
 
     const closed = await store('Cerrada');
-    await updateStockAlertSettings(prisma, closed, { receivingLocationId: hub });
+    await buysThrough(closed, hub);
     await prisma.location.update({ where: { id: closed }, data: { isActive: false } });
     assert({ given: 'a store that buys through it and is then closed', should: 'leave the closed store out', actual: (await stockAlertSettingsOf(prisma, hub)).suppliesLocationIds, expected: [other] });
-    await prisma.stockAlertSettings.update({ where: { locationId: closed }, data: { receivingLocationId: null } });
+    await buysThrough(closed, null);
 
-    await updateStockAlertSettings(prisma, other, { receivingLocationId: null });
+    await buysThrough(other, null);
     assert({ given: 'that turned off', should: 'buy for itself again', actual: (await stockAlertSettingsOf(prisma, hub)).suppliesLocationIds, expected: [] });
   });
 
   test('settings that are refused', async () => {
     const hub = await store('Centro');
     const other = await store('Norte');
-    const third = await store('Sur');
-    await updateStockAlertSettings(prisma, other, { receivingLocationId: hub });
+    const notHere = 'La sucursal que recibe se elige para todo el negocio';
     assert({
-      given: 'a number out of range, not a whole number, itself as receiving store, a store that buys through another, a receiving store pointed elsewhere, and a store id that is not text',
+      given: 'a number out of range, one not whole, and a receiving store (or none) sent for one store',
       should: 'refuse each',
       actual: [
         await refusal(updateStockAlertSettings(prisma, hub, { coverDays: 0 })),
         await refusal(updateStockAlertSettings(prisma, hub, { windowDays: 30.5 })),
-        await refusal(updateStockAlertSettings(prisma, hub, { receivingLocationId: hub })),
-        await refusal(updateStockAlertSettings(prisma, third, { receivingLocationId: other })),
-        await refusal(updateStockAlertSettings(prisma, hub, { receivingLocationId: third })),
-        await refusal(updateStockAlertSettings(prisma, third, { receivingLocationId: 5 as never })),
+        await refusal(updateStockAlertSettings(prisma, other, { coverDays: 30, receivingLocationId: hub } as never)),
+        await refusal(updateStockAlertSettings(prisma, other, { receivingLocationId: null } as never)),
       ],
-      expected: [
-        'coverDays debe ser un número entero entre 1 y 120',
-        'windowDays debe ser un número entero entre 28 y 365',
-        'Una sucursal no puede recibir por sí misma',
-        'Esa sucursal compra a través de otra',
-        'Otras sucursales compran a través de esta',
-        'Sucursal no válida',
-      ],
+      expected: ['coverDays debe ser un número entero entre 1 y 120', 'windowDays debe ser un número entero entre 28 y 365', notHere, notHere],
     });
+    assert({ given: 'the refused change that also sent days of cover', should: 'save nothing', actual: await prisma.stockAlertSettings.count({ where: { locationId: { in: [hub, other] } } }), expected: 0 });
   });
 
   test('the phones get the new alert levels', async () => {
@@ -150,21 +143,6 @@ describe('the reviewed mark on who receives from suppliers', () => {
       should: 'keep the store buying for itself',
       actual: (await stockAlertSettingsOf(prisma, norte)).receivingLocationId,
       expected: null,
-    });
-  });
-
-  test('choosing a receiving store', async () => {
-    const by = await owner();
-    const hub = await store('Centro');
-    const other = await store('Norte');
-    await updateStockAlertSettings(prisma, other, { receivingLocationId: hub }, by);
-    const keptDefault = await store('Sur');
-    await updateStockAlertSettings(prisma, keptDefault, { receivingLocationId: null }, by);
-    assert({
-      given: 'a change to the receiving store, and a PATCH that keeps the default',
-      should: 'count each as reviewed',
-      actual: [(await reviewedOf(hub))?.by?.id, (await reviewedOf(keptDefault))?.by?.id],
-      expected: [by, by],
     });
   });
 
