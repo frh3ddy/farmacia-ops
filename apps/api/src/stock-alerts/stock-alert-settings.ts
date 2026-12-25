@@ -87,3 +87,34 @@ export async function updateStockAlertSettings(prisma: PrismaClient, locationId:
   }
   return stockAlertSettingsOf(prisma, locationId);
 }
+
+/** Who receives from the suppliers, at every open store. */
+export async function receivingPlan(prisma: Pick<PrismaClient, 'location'>) {
+  const open = await prisma.location.findMany({
+    where: { isActive: true },
+    select: { id: true, name: true, stockAlertSettings: { select: { receivingLocationId: true } } },
+    orderBy: [{ name: 'asc' }, { id: 'asc' }],
+  });
+  return { stores: open.map((s) => ({ locationId: s.id, name: s.name, receivingLocationId: s.stockAlertSettings?.receivingLocationId ?? null })) };
+}
+
+/**
+ * The whole business's choice in one transaction: `receivingLocationId` buys for
+ * itself and every other open store through it, or (null) each buys for itself.
+ * Marks it reviewed even when nothing changes. A closed store's link is cleared.
+ */
+export async function setReceivingPlan(prisma: PrismaClient, receivingLocationId: unknown, by?: string) {
+  const refuse = () => new BadRequestException({ code: 'INVALID_RECEIVING_STORE', message: 'Sucursal que recibe no válida' });
+  if (receivingLocationId !== null && (typeof receivingLocationId !== 'string' || !receivingLocationId)) throw refuse();
+  return prisma.$transaction(async (tx) => {
+    const open = await tx.location.findMany({ where: { isActive: true }, select: { id: true }, orderBy: { id: 'asc' } });
+    if (receivingLocationId !== null && !open.some((s) => s.id === receivingLocationId)) throw refuse();
+    const mark = { receivingReviewedAt: new Date(), receivingReviewedBy: by ?? null };
+    for (const { id } of open) {
+      const data = { ...mark, receivingLocationId: id === receivingLocationId ? null : receivingLocationId };
+      await tx.stockAlertSettings.upsert({ where: { locationId: id }, create: { locationId: id, ...data }, update: data });
+    }
+    await tx.stockAlertSettings.updateMany({ where: { location: { isActive: false }, receivingLocationId: { not: null } }, data: { receivingLocationId: null } });
+    return receivingPlan(tx);
+  });
+}
