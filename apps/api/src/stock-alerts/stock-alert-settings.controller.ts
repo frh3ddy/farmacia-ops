@@ -1,8 +1,8 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, Patch, Query, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, ForbiddenException, Get, Patch, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { AuthGuard, LocationGuard, Roles, GuardedRequest } from '../auth/guards/auth.guard';
 import { PrismaService } from '../prisma/prisma.service';
 import { reviewsPauseSuggestionsAt } from './pause-suggestions';
-import { StockAlertSettingsPatch, stockAlertSettingsOf, updateStockAlertSettings } from './stock-alert-settings';
+import { StockAlertSettingsPatch, receivingPlan, setReceivingPlan, stockAlertSettingsOf, updateStockAlertSettings } from './stock-alert-settings';
 
 /** A store's stock alert settings: owners and managers read their store's (owners any), only owners change them. */
 @Controller('inventory/stock-alert-settings')
@@ -27,5 +27,25 @@ export class StockAlertSettingsController {
     const store = body?.locationId || req.currentLocation?.locationId;
     if (!store) throw new BadRequestException('Falta la sucursal');
     return { success: true, data: await updateStockAlertSettings(this.prisma, store, body, req.employee.id) };
+  }
+}
+
+/** "Quién recibe a los proveedores", one choice for the whole business. */
+@Controller('inventory/receiving-plan')
+@UseGuards(AuthGuard, LocationGuard)
+export class ReceivingPlanController {
+  constructor(private readonly prisma: PrismaService) {}
+
+  @Get()
+  @Roles('OWNER')
+  async get() {
+    return { success: true, data: await receivingPlan(this.prisma) };
+  }
+
+  /** PUT /inventory/receiving-plan { receivingLocationId: string | null } */
+  @Put()
+  @Roles('OWNER')
+  async put(@Body() body: { receivingLocationId?: string | null }, @Req() req: GuardedRequest) {
+    return { success: true, data: await setReceivingPlan(this.prisma, body?.receivingLocationId, req.employee.id) };
   }
 }
