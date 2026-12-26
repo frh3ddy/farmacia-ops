@@ -1,0 +1,1 @@
+ALTER TABLE "Employee" ADD COLUMN "recoveryCodeHashes" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];

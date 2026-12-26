@@ -564,9 +564,10 @@ export class EmployeeService {
 
     const passwordHash = hashPassword(password);
 
+    // Recovery codes made under the old password go too: whoever knew it may have made them.
     await this.prisma.employee.update({
       where: { id: employeeId },
-      data: { passwordHash },
+      data: { passwordHash, recoveryCodeHashes: [] },
     });
 
     // Log the password change
