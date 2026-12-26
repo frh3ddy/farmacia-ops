@@ -101,3 +101,19 @@ describe('inferQuantityUnit', () => {
     expect(inferQuantityUnit('GEL')).toBe('g');
   });
 });
+
+describe('the forms the board added', () => {
+  it('counts tablets and ovules in pieces and powder in grams, named in Spanish', () => {
+    expect([inferQuantityUnit('EFFERVESCENT_TABLET'), inferQuantityUnit('OVULE'), inferQuantityUnit('POWDER')]).toEqual(['piezas', 'piezas', 'g']);
+    const substances = [{ name: 'X', value: 1, unit: 'g', order: 0 }];
+    expect(deriveName(substances, 'EFFERVESCENT_TABLET')).toBe('X 1g Tableta efervescente');
+    expect(deriveName(substances, 'OVULE')).toBe('X 1g Óvulo');
+    expect(deriveName(substances, 'POWDER')).toBe('X 1g Polvo');
+  });
+});
+
+describe('derivePresentation with a two-word form', () => {
+  it('pluralizes both words', () => {
+    expect(derivePresentation('EFFERVESCENT_TABLET', [], 10, null, 'BOX')).toContain('Caja c/10 tabletas efervescentes');
+  });
+});
