@@ -73,8 +73,18 @@ export class InventoryMigrationController {
     return { success: true, suppliers };
   }
 
+  /** `receivings90d` and `lastReceivedAt` are the session store's own, one per product line received. */
   @Get('suppliers')
-  async getAllSuppliers() {
+  async getAllSuppliers(@Req() req: GuardedRequest) {
+    const here = { locationId: req.currentLocation!.locationId, supplierId: { not: null } };
+    const since = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
+    const [recent, latest] = await Promise.all([
+      this.prisma.inventoryReceiving.groupBy({ by: ['supplierId'], where: { ...here, receivedAt: { gte: since } }, _count: { _all: true } }),
+      this.prisma.inventoryReceiving.groupBy({ by: ['supplierId'], where: here, _max: { receivedAt: true } }),
+    ]);
+    const counts = new Map(recent.map((r) => [r.supplierId, r._count._all]));
+    const lastAt = new Map(latest.map((r) => [r.supplierId, r._max.receivedAt]));
+
     // Optimization: Select only needed fields
     const suppliers = await this.prisma.supplier.findMany({
       orderBy: { name: 'asc' },
@@ -94,6 +104,8 @@ export class InventoryMigrationController {
       initials: Array.isArray(s.initials) ? s.initials : (s.initials ? [s.initials] : []),
       createdAt: s.createdAt.toISOString(),
       updatedAt: s.updatedAt.toISOString(),
+      receivings90d: counts.get(s.id) ?? 0,
+      lastReceivedAt: lastAt.get(s.id)?.toISOString() ?? null,
     }));
 
     return {
