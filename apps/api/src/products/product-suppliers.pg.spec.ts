@@ -87,6 +87,52 @@ describe('markPreferredSupplier', () => {
     });
   });
 
+  test('a receiving when the mark sits beside another preferred supplier', async () => {
+    const [productId, a, b, c] = [await product(), await supplier(), await supplier(), await supplier()];
+    await receive(productId, b, 12);
+    await receive(productId, a, 10);
+    await markPreferredSupplier(prisma, productId, a);
+    // What a second writer of the preference could leave: the mark unpreferred, another preferred.
+    await prisma.supplierProduct.updateMany({ where: { productId, supplierId: a }, data: { isPreferred: false } });
+    await prisma.supplierProduct.updateMany({ where: { productId, supplierId: b }, data: { isPreferred: true } });
+    await receive(productId, c, 14);
+
+    assert({
+      given: 'a hand mark that lost its preferred flag',
+      should: 'keep the mark and not prefer the receiving supplier',
+      actual: (await rows(productId, a, c)).map((r) => r && r.slice(0, 2)),
+      expected: [[false, true], [false, false]],
+    });
+  });
+
+  test('an inactive supplier', async () => {
+    const [productId, a] = [await product(), await supplier()];
+    await receive(productId, a, 10);
+    await prisma.supplier.update({ where: { id: a }, data: { isActive: false } });
+    assert({
+      given: 'a supplier that is no longer active',
+      should: 'refuse the mark',
+      actual: await refusal(markPreferredSupplier(prisma, productId, a)),
+      expected: [400, 'SUPPLIER_INACTIVE'],
+    });
+  });
+
+  test('correcting the cost of a receiving older than a quote', async () => {
+    const [productId, a] = [await product(), await supplier()];
+    const { receiving: first } = await receive(productId, a, 10);
+    await addSupplierQuote(prisma, productId, a, 8);
+    const preview = await receiving.previewCostCorrection(first.id, 11);
+    await receiving.correctCost(first.id, 11);
+    const history = await prisma.supplierCostHistory.findFirstOrThrow({ where: { productId, supplierId: a, isCurrent: true } });
+
+    assert({
+      given: 'a quote newer than the receiving being corrected',
+      should: 'leave the quoted price as the current one, and say so in the preview',
+      actual: [await rows(productId, a), Number(history.unitCost), preview.supplier?.changes],
+      expected: [[[true, false, 8]], 8, false],
+    });
+  });
+
   test('a supplier not listed on the product', async () => {
     const productId = await product();
     assert({
