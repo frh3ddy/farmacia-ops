@@ -297,13 +297,18 @@ export class InventoryAdjustmentService {
 
     const result = await this.inTransaction(tx, async (tx) => {
       const change = countedQuantity - (await this.lockedStock(tx, rest.productId, rest.locationId));
+      // A copy of this request may have committed while this one waited for the lock.
+      if (rest.clientRequestId) {
+        const existing = await this.findByClientRequestId(rest, tx);
+        if (existing) return existing;
+      }
       if (change === 0) {
         throw new BadRequestException('El conteo coincide con el inventario actual; no hay nada que ajustar');
       }
       return this.createAdjustment({ ...rest, quantity: change }, tx);
     });
     // Inside a transaction createAdjustment leaves Square to the caller.
-    if (rest.syncToSquare && !tx) {
+    if (rest.syncToSquare && !tx && !result.replayed) {
       result.squareSync = await this.syncCommitted(result.adjustment.id);
     }
     return result;
