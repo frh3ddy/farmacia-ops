@@ -102,7 +102,7 @@ export class StockCountService {
       });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-        throw new ConflictException('Ya hay un conteo inicial abierto en esta sucursal');
+        throw new ConflictException('Ya hay un conteo general abierto en esta sucursal');
       }
       throw error;
     }
@@ -289,7 +289,7 @@ export class StockCountService {
         // Shared lock: the count can't end while this product is being counted.
         const open = await tx.$queryRaw<unknown[]>`
           SELECT id FROM "StockCount" WHERE id = ${id} AND "openLocationId" = ${locationId} FOR SHARE`;
-        if (!open.length) throw new BadRequestException('El conteo inicial ya terminó');
+        if (!open.length) throw new BadRequestException('El conteo general ya terminó');
 
         const key = { stockCountId_productId: { stockCountId: id, productId } };
         if (input.onlyIfUncounted && (await tx.stockCountEntry.findUnique({ where: key }))) {

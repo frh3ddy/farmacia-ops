@@ -624,7 +624,7 @@ export class InventoryAdjustmentService {
    */
   private async refuseCorrectionDuringOpeningCount(input: { type: AdjustmentType | string; locationId: string }, db: Prisma.TransactionClient | PrismaService) {
     if (input.type === 'COUNT_CORRECTION' && (await db.stockCount.findUnique({ where: { openLocationId: input.locationId } }))) {
-      throw new ConflictException('Hay un conteo inicial abierto en esta sucursal; registra el conteo ahí');
+      throw new ConflictException('Hay un conteo general abierto en esta sucursal; registra el conteo ahí');
     }
   }
 
