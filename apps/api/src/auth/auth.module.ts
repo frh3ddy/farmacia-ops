@@ -6,6 +6,7 @@ import { EmployeeController } from './employee.controller';
 import { PrismaService } from '../prisma/prisma.service';
 import { LocationsModule } from '../locations/locations.module';
 import { LaborService } from '../labor/labor.service';
+import { RecoveryCodeController, RecoveryCodeService } from './recovery-codes';
 import {
   DeviceGuard,
   AuthGuard,
@@ -14,7 +15,7 @@ import {
 
 @Module({
   imports: [forwardRef(() => LocationsModule)],
-  controllers: [AuthController, EmployeeController],
+  controllers: [AuthController, EmployeeController, RecoveryCodeController],
   providers: [
     PrismaService,
     AuthService,
@@ -23,6 +24,7 @@ import {
     DeviceGuard,
     AuthGuard,
     LocationGuard,
+    RecoveryCodeService,
   ],
   exports: [
     AuthService,

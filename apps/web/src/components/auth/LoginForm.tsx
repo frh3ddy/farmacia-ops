@@ -1,6 +1,7 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
 import { apiFetch, ApiError } from "../../lib/apiFetch";
 import type { DeviceActivateResult, PinLoginResult } from "../../lib/auth/types";
+import { UseRecoveryCode } from "./RecoveryCodes";
 
 type Step = "device" | "pin";
 
@@ -127,6 +128,7 @@ export function LoginForm({ onLogin, onSwitchToSetup }: LoginFormProps) {
         )}
 
         {step === "device" ? (
+          <>
           <form onSubmit={handleDeviceActivation} className="space-y-4">
             <Field label="Email">
               <input
@@ -152,6 +154,8 @@ export function LoginForm({ onLogin, onSwitchToSetup }: LoginFormProps) {
               Activate device
             </PrimaryButton>
           </form>
+          <UseRecoveryCode />
+          </>
         ) : (
           <form onSubmit={handlePinLogin} className="space-y-4">
             <Field label="PIN">

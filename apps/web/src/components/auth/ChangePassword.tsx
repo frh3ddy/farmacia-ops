@@ -27,7 +27,7 @@ export function ChangePassword() {
         body: JSON.stringify({ currentPassword: values.current, newPassword: values.next }),
       });
       setValues(EMPTY);
-      setMessage("Contraseña actualizada");
+      setMessage("Contraseña actualizada. Si alguien más sabía la anterior, genera códigos de recuperación nuevos.");
     } catch (err) {
       setMessage(err instanceof Error ? err.message : "No se pudo cambiar la contraseña");
     } finally {

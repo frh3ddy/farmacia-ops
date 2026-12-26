@@ -1,5 +1,6 @@
 import { useAuth } from "../lib/auth/AuthContext";
 import { ChangePassword } from "./auth/ChangePassword";
+import { RecoveryCodes } from "./auth/RecoveryCodes";
 
 function PowerIcon({ className = "" }: { className?: string }) {
   return (
@@ -31,6 +32,7 @@ export function UserHeader() {
         </div>
       </div>
       <ChangePassword />
+      <RecoveryCodes />
       <button
         onClick={logout}
         className="mt-3 flex items-center gap-2 text-sm font-medium uppercase tracking-wide text-(--color-destructive) transition-colors hover:text-(--color-destructive)/80"
