@@ -52,7 +52,8 @@ const FORM_RULES: Array<{ form: PharmaceuticalForm; pattern: RegExp }> = [
   { form: 'OVULE', pattern: /ovulo/ },
   { form: 'SUPPOSITORY', pattern: /supositorio/ },
   { form: 'INJECTION', pattern: /iny/ },
-  { form: 'EFFERVESCENT_TABLET', pattern: /efervescente/ },
+  // Only tablets (or the bare word): an effervescent powder or granulate counts in grams.
+  { form: 'EFFERVESCENT_TABLET', pattern: /(tableta|comprimido|\btabs?\b).*eferv|^\s*efervescente\s*$/ },
   { form: 'CAPSULE', pattern: /capsula|perla\b|\bcaps?\b/ },
   { form: 'TABLET', pattern: /tableta|comprimido|gragea|\btabs?\b/ },
   { form: 'CREAM', pattern: /crema/ },
@@ -62,7 +63,7 @@ const FORM_RULES: Array<{ form: PharmaceuticalForm; pattern: RegExp }> = [
   { form: 'DROPS', pattern: /gotas|gotero|solucion oftalmica|solucion otica/ },
   { form: 'SYRUP', pattern: /jarabe|elixir|\bjbe\b/ },
   { form: 'SUSPENSION', pattern: /suspension|\bsusp\b/ },
-  { form: 'POWDER', pattern: /\bpolvo\b/ },
+  { form: 'POWDER', pattern: /\bpolvo\b|granulado/ },
   { form: 'CREAM', pattern: /locion/ },
   { form: 'SOLUTION', pattern: /solucion/ },
 ];

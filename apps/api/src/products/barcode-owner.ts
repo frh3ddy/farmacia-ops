@@ -12,19 +12,21 @@ export async function refuseTakenBarcodes(prisma: PrismaService, codes: string[]
   const added = [...new Set(codes)];
   if (added.length === 0) return;
   const [asMain, asOther] = await Promise.all([
-    prisma.product.findMany({ where: { OR: [{ gtin: { in: added } }, { sku: { in: added, mode: 'insensitive' } }], id: { not: productId } }, select: { id: true, name: true, gtin: true, sku: true } }),
-    prisma.productBarcode.findMany({ where: { code: { in: added }, productId: { not: productId } }, select: { code: true, product: { select: { id: true, name: true } } } }),
+    prisma.product.findMany({ where: { OR: [{ gtin: { in: added } }, { sku: { in: added, mode: 'insensitive' } }], id: { not: productId } }, select: { id: true, name: true, gtin: true, sku: true, isDiscontinued: true } }),
+    prisma.productBarcode.findMany({ where: { code: { in: added }, productId: { not: productId } }, select: { code: true, product: { select: { id: true, name: true, isDiscontinued: true } } } }),
   ]);
-  const owners = new Map<string, { id: string; name: string }>();
+  const owners = new Map<string, { id: string; name: string; isDiscontinued: boolean }>();
   for (const o of asOther) owners.set(o.code, o.product);
-  for (const o of asMain) for (const c of added) if (c === o.gtin || c.toLowerCase() === o.sku?.toLowerCase()) owners.set(c, { id: o.id, name: o.name });
+  for (const o of asMain) for (const c of added) if (c === o.gtin || c.toLowerCase() === o.sku?.toLowerCase()) owners.set(c, o);
   const taken = added.find((c) => owners.has(c));
   if (!taken) return;
   const owner = owners.get(taken)!;
   throw new ConflictException({
     success: false,
     code: 'BARCODE_TAKEN',
-    message: `El código ${taken} ya es de otro producto: ${owner.name}`,
+    // An archived product is in no list or search, so the message says why it can't be found.
+    message: `El código ${taken} ya es de otro producto: ${owner.name}${owner.isDiscontinued ? ' (archivado)' : ''}`,
+    archived: owner.isDiscontinued,
     productId: owner.id,
     productName: owner.name,
   });
