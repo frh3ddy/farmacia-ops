@@ -22,6 +22,7 @@ function authWith({ session = null as object | null, employee = null as object |
     },
     employee: {
       findUnique: vi.fn().mockResolvedValue(employee),
+      findFirst: vi.fn().mockResolvedValue(employee),
       findMany: vi.fn().mockResolvedValue([
         { id: 'e1', name: 'Ana', pin: auth.hashPIN('1234', 's'), pinSalt: 's', assignments: [{ locationId: 'centro', role: 'CASHIER', isActive: true, location: centro }] },
       ]),

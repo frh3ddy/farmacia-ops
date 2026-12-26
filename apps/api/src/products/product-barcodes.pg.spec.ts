@@ -229,7 +229,7 @@ describe('ProductBarcodeService: a code another product owns (Postgres)', () => 
         { productId: owner.id, code: retiredOwner, kind: 'RETIRED', retiredAt: new Date() },
       ],
     });
-    const taken = (c: string) => [409, { success: false, code: 'BARCODE_TAKEN', message: `El código ${c} ya es de otro producto: ${owner.name}`, productId: owner.id, productName: owner.name }];
+    const taken = (c: string) => [409, { success: false, code: 'BARCODE_TAKEN', message: `El código ${c} ya es de otro producto: ${owner.name}`, productId: owner.id, productName: owner.name, archived: false }];
 
     assert({
       given: "an extra code, a retired code and a new main code that another product owns (as its main, extra or retired)",
@@ -423,6 +423,24 @@ describe('A barcode another product owns, outside the barcode screen', () => {
       should: 'refuse it and create nothing',
       actual: [actual, await prisma.product.count({ where: { name } })],
       expected: [[409, 'BARCODE_TAKEN'], 0],
+    });
+  });
+});
+
+describe('A barcode an archived product owns', () => {
+  test('creating a product with it', async () => {
+    const { products } = barcodesWithSquare();
+    const owner = await newProduct({ isDiscontinued: true });
+
+    const refusal: any = await products
+      .createProduct({ name: `Codigos-${unique()}`, gtin: owner.gtin!, sellingPrice: 10, locationId: centro, syncToSquare: false })
+      .catch((e: any) => e.getResponse());
+
+    assert({
+      given: "an archived product's barcode",
+      should: 'say its owner is archived, so staff know why they cannot find it',
+      actual: [refusal.archived, refusal.message],
+      expected: [true, `El código ${owner.gtin} ya es de otro producto: ${owner.name} (archivado)`],
     });
   });
 });
