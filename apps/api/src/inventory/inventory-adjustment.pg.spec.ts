@@ -739,3 +739,38 @@ describe('InventoryAdjustmentService movement lists (Postgres)', () => {
     assert({ given: 'adjustments at the same time', should: 'order them by id, highest first', actual: all[1].id > all[2].id, expected: true });
   });
 });
+
+describe('InventoryAdjustmentService counted correction, a copy that committed after the first lookup (Postgres)', () => {
+  /** Sends a count, then a copy whose first lookup misses, as if the two had raced. */
+  async function lateCopy(stockChangesBetween: boolean) {
+    const { productId, batches: [batch] } = await productWithBatches([{ quantity: 10, unitCost: 2, receivedAt: '2026-10-01' }]);
+    const input = { locationId, productId, type: 'COUNT_CORRECTION' as const, countedQuantity: 7, clientRequestId: `late-${productId}`, syncToSquare: true };
+    const send = vi.spyOn(service, 'syncCommitted').mockResolvedValue({ synced: true });
+    const first = await service.createAdjustment(input);
+    if (stockChangesBetween) await prisma.inventory.update({ where: { id: batch.id }, data: { quantity: 5 } });
+    send.mockClear();
+    vi.spyOn(service as any, 'findByClientRequestId').mockResolvedValueOnce(null);
+    const copy = await service.createAdjustment(input).catch((e: Error) => e.message);
+    const sends = send.mock.calls.length;
+    vi.restoreAllMocks();
+    return { copy: typeof copy === 'string' ? copy : [copy.adjustment.id === first.adjustment.id, copy.replayed], sends };
+  }
+
+  test('stock moved since the first copy', async () => {
+    assert({
+      given: 'a late copy of a count',
+      should: 'return the first adjustment without sending it to Square again',
+      actual: await lateCopy(true),
+      expected: { copy: [true, true], sends: 0 },
+    });
+  });
+
+  test('stock unchanged since the first copy', async () => {
+    assert({
+      given: 'a late copy when stock already equals the count',
+      should: 'return the first adjustment, not refuse it as nothing to adjust',
+      actual: await lateCopy(false),
+      expected: { copy: [true, true], sends: 0 },
+    });
+  });
+});
