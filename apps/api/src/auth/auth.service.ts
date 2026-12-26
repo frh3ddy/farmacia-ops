@@ -93,6 +93,41 @@ export class AuthService {
   }
 
   // --------------------------------------------------------------------------
+  // Change own password
+  // --------------------------------------------------------------------------
+
+  /** Keeps the session that asked and ends the person's others; activated devices stay. */
+  async changePassword(input: { employeeId: string; sessionId: string; currentPassword: unknown; newPassword: unknown }) {
+    const { employeeId, sessionId, currentPassword, newPassword } = input;
+    // Its own key: wrong guesses in an open session must not lock device activation too.
+    const lockKey = `change:${employeeId}`;
+    this.assertLoginNotLocked(lockKey);
+    const refuse = (code: string, message: string): never => {
+      throw new HttpException({ success: false, message, code }, HttpStatus.BAD_REQUEST);
+    };
+    if (typeof newPassword !== 'string' || newPassword.length < 8) {
+      refuse(AuthErrorCode.PASSWORD_TOO_SHORT, 'La contraseña debe tener al menos 8 caracteres');
+    }
+    const employee = await this.prisma.employee.findUniqueOrThrow({ where: { id: employeeId } });
+    if (!employee.passwordHash) {
+      refuse(AuthErrorCode.PASSWORD_NOT_SET, 'Tu cuenta no tiene contraseña; pide a un propietario que te ponga una');
+    }
+    if (typeof currentPassword !== 'string' || !verifyPassword(currentPassword, employee.passwordHash!).valid) {
+      this.recordFailedLogin(lockKey);
+      refuse(AuthErrorCode.CURRENT_PASSWORD_INVALID, 'La contraseña actual no es correcta');
+    }
+    if (newPassword === currentPassword) {
+      refuse(AuthErrorCode.PASSWORD_UNCHANGED, 'La contraseña nueva debe ser distinta de la actual');
+    }
+    this.failedLogins.delete(lockKey);
+    await this.prisma.$transaction([
+      this.prisma.employee.update({ where: { id: employeeId }, data: { passwordHash: hashPassword(newPassword as string) } }),
+      this.prisma.employeeSession.deleteMany({ where: { employeeId, id: { not: sessionId } } }),
+    ]);
+    await this.logAction({ employeeId, action: 'SET_PASSWORD', entityType: 'Employee', entityId: employeeId });
+  }
+
+  // --------------------------------------------------------------------------
   // PIN Hashing
   // --------------------------------------------------------------------------
 

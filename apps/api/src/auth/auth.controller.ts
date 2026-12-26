@@ -10,6 +10,7 @@ import {
   HttpStatus,
   Req,
   UseGuards,
+  HttpCode,
 } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { EmployeeService } from './employee.service';
@@ -371,6 +372,27 @@ export class AuthController {
         message: 'Logged out',
       };
     }
+  }
+
+  // --------------------------------------------------------------------------
+  // Change own password
+  // --------------------------------------------------------------------------
+  /**
+   * POST /auth/password/change { currentPassword, newPassword }, any role, always the
+   * session's own employee. 400 CURRENT_PASSWORD_INVALID (not 401: the session is fine),
+   * PASSWORD_TOO_SHORT, PASSWORD_UNCHANGED, PASSWORD_NOT_SET; 429 TOO_MANY_ATTEMPTS.
+   */
+  @Post('password/change')
+  @HttpCode(200)
+  @UseGuards(AuthGuard)
+  async changePassword(@Body() body: { currentPassword?: string; newPassword?: string }, @Req() req: GuardedRequest) {
+    await this.authService.changePassword({
+      employeeId: req.employee.id,
+      sessionId: req.session.id,
+      currentPassword: body?.currentPassword,
+      newPassword: body?.newPassword,
+    });
+    return { success: true, message: 'Contraseña actualizada' };
   }
 
   // --------------------------------------------------------------------------

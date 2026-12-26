@@ -1,3 +1,4 @@
+import { AuthErrorCode } from './auth-error-code';
 import {
   Controller,
   Post,
@@ -325,6 +326,14 @@ export class EmployeeController {
     @Req() req: GuardedRequest
   ) {
     const currentEmployee = req.employee;
+
+    // An open session alone must not replace its owner's password: POST /auth/password/change asks for the current one.
+    if (employeeId === currentEmployee.id) {
+      throw new HttpException(
+        { success: false, message: 'Para cambiar tu propia contraseña usa "Cambiar contraseña"', code: AuthErrorCode.CANNOT_SET_OWN_PASSWORD },
+        HttpStatus.BAD_REQUEST
+      );
+    }
 
     if (!body.password || body.password.length < 8) {
       throw new HttpException(
