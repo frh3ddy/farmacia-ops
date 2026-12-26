@@ -822,3 +822,30 @@ describe('a sale and a cost correction at the same time', () => {
     });
   });
 });
+
+describe('the cost of units sold beyond the recorded stock', () => {
+  /** A store with one lot received at `batchCost` and a preferred supplier listed at `listCost`; sells 2 with 1 in stock. */
+  async function oversell(tag: string, batchCost: number | null, listCost: number) {
+    const prisma = getPrisma();
+    const location = await prisma.location.create({ data: { squareId: `SQ-${tag}`, name: tag } });
+    await prisma.cutoverLock.create({ data: { locationId: location.id, cutoverDate: new Date('2026-09-01') } });
+    const product = await prisma.product.create({ data: { name: `Cover ${tag}` } });
+    await prisma.catalogMapping.create({ data: { squareVariationId: `VAR-${tag}`, productId: product.id, locationId: location.id } });
+    const supplier = await prisma.supplier.create({ data: { name: `S-${tag}`, normalizedName: `s-${tag}` } });
+    await prisma.supplierProduct.create({ data: { supplierId: supplier.id, productId: product.id, cost: listCost, isPreferred: true } });
+    if (batchCost != null) {
+      await prisma.inventory.create({ data: { productId: product.id, locationId: location.id, quantity: 1, unitCost: batchCost, receivedAt: new Date('2026-10-01') } });
+    }
+    await processSaleJob(job([line(`VAR-${tag}`, '2', 2000)], `p-${tag}`, `SQ-${tag}`));
+    const cover = await prisma.inventoryAdjustment.findFirstOrThrow({ where: { productId: product.id, type: 'AUTO_SALE_COVER' } });
+    return Number(cover.unitCost);
+  }
+
+  test('a supplier listed at another price than the store last paid', async () => {
+    expect(await oversell('paid', 14, 7)).toBe(14);
+  });
+
+  test('a product never received at the store', async () => {
+    expect(await oversell('never', null, 7)).toBe(7);
+  });
+});

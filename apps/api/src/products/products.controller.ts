@@ -22,6 +22,7 @@ import { memoryStorage } from 'multer';
 import type { MulterOptions } from '@nestjs/platform-express/multer/interfaces/multer-options.interface';
 import { ProductArchiveService } from './product-archive';
 import { ProductMergeService } from './product-merge';
+import { addSupplierQuote, clearPreferredSupplier, markPreferredSupplier } from './product-suppliers';
 import { ProductBarcodeService, type BarcodeInput } from './product-barcodes';
 import { ProductAttributeService, type Attribute } from './product-attributes';
 import { ProductMedicationLinkService, type DefinitionInput, type LinkInput } from './product-medication-link';
@@ -524,6 +525,29 @@ export class ProductsController {
   @Get(':id/suppliers')
   @Roles('OWNER', 'MANAGER', 'ACCOUNTANT')
   async getProductSuppliers(@Param('id') productId: string) {
+    return { success: true, suppliers: await this.productsService.getProductSuppliers(productId) };
+  }
+
+  /** A quoted price: adds the supplier to the product, or replaces their price. Receives nothing. */
+  @Post(':id/suppliers')
+  @Roles('OWNER', 'MANAGER')
+  async addSupplierQuote(@Param('id') productId: string, @Body() body: { supplierId: string; cost: number }) {
+    await addSupplierQuote(this.prisma, productId, body?.supplierId, body?.cost);
+    return { success: true, suppliers: await this.productsService.getProductSuppliers(productId) };
+  }
+
+  /** The preferred supplier chosen by hand: receivings leave it where it is. */
+  @Put(':id/preferred-supplier')
+  @Roles('OWNER', 'MANAGER')
+  async markPreferredSupplier(@Param('id') productId: string, @Body() body: { supplierId: string }) {
+    await markPreferredSupplier(this.prisma, productId, body?.supplierId);
+    return { success: true, suppliers: await this.productsService.getProductSuppliers(productId) };
+  }
+
+  @Delete(':id/preferred-supplier')
+  @Roles('OWNER', 'MANAGER')
+  async clearPreferredSupplier(@Param('id') productId: string) {
+    await clearPreferredSupplier(this.prisma, productId);
     return { success: true, suppliers: await this.productsService.getProductSuppliers(productId) };
   }
 

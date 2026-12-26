@@ -2238,6 +2238,7 @@ export class ProductsService {
       isActive: sp.supplier.isActive,
       cost: sp.cost.toString(),
       isPreferred: sp.isPreferred,
+      preferredByHand: sp.preferredByHand,
       notes: sp.notes,
     }));
   }

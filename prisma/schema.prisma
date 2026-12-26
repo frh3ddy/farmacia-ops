@@ -502,6 +502,7 @@ model SupplierProduct {
 
   cost        Decimal
   isPreferred Boolean @default(false)
+  preferredByHand Boolean @default(false) // chosen by hand: receivings leave it
   notes       String?
 
   supplier Supplier @relation(fields: [supplierId], references: [id])

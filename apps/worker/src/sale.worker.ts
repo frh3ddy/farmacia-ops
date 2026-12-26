@@ -80,17 +80,21 @@ async function getLastKnownCost(
   locationId: string,
   client: Prisma.TransactionClient,
 ): Promise<Prisma.Decimal | null> {
-  const supplierProduct = await client.supplierProduct.findFirst({
-    where: { productId, isPreferred: true },
-    orderBy: { cost: 'desc' },
-  });
-  if (supplierProduct) return supplierProduct.cost;
-
+  // What this store last actually paid comes first: a supplier's listed cost may be
+  // a quote nobody paid. Zero-cost batches would make the units free.
   const lastBatch = await client.inventory.findFirst({
-    where: { productId, locationId },
+    where: { productId, locationId, unitCost: { gt: 0 } },
     orderBy: { receivedAt: 'desc' },
   });
   if (lastBatch) return lastBatch.unitCost;
+
+  // Only the cost: a worker deployed before a migration must not ask for its new column.
+  const supplierProduct = await client.supplierProduct.findFirst({
+    where: { productId, isPreferred: true },
+    orderBy: { cost: 'desc' },
+    select: { cost: true },
+  });
+  if (supplierProduct) return supplierProduct.cost;
 
   const approval = await client.costApproval.findFirst({
     where: { productId, migrationStatus: 'APPROVED' },
