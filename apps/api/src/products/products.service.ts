@@ -29,13 +29,16 @@ const CURRENCY = 'USD';
 export function withoutCosts<
   T extends {
     averageCost?: unknown;
+    priceSince?: unknown; // only for the cost warning ("same price, cost went up")
+    catalogMappings?: { priceChangedAt?: unknown }[];
     inventories?: { unitCost?: unknown; costSource?: unknown }[];
     receivings?: { unitCost?: unknown; totalCost?: unknown }[];
   },
 >(product: T) {
-  const { averageCost, inventories, receivings, ...rest } = product;
+  const { averageCost, priceSince, catalogMappings, inventories, receivings, ...rest } = product;
   return {
     ...rest,
+    ...(catalogMappings && { catalogMappings: catalogMappings.map(({ priceChangedAt, ...mapping }) => mapping) }),
     ...(inventories && { inventories: inventories.map(({ unitCost, costSource, ...batch }) => batch) }),
     ...(receivings && { receivings: receivings.map(({ unitCost, totalCost, ...receiving }) => receiving) }),
   };
@@ -621,6 +624,7 @@ export class ProductsService {
             priceCents,
             currency: CURRENCY,
             priceSyncedAt: new Date(),
+            priceChangedAt: new Date(), // a new product: its price starts now (a link written later has no known date)
           },
         });
 
@@ -1114,7 +1118,11 @@ export class ProductsService {
       await this.prisma.catalogMapping.upsert({
         where: { squareVariationId_locationId: { squareVariationId: ownVariationId, locationId } },
         update: priced,
-        create: { ...priced, squareVariationId: ownVariationId, productId, locationId, currency: CURRENCY },
+        // A store's first own price: new only if it differs from the one it showed until now.
+        create: {
+          ...priced, squareVariationId: ownVariationId, productId, locationId, currency: CURRENCY,
+          priceChangedAt: previousPrice !== null && previousPrice !== sellingPrice ? new Date() : (shown?.priceChangedAt ?? null),
+        },
       });
     }
 
@@ -2422,6 +2430,7 @@ export class ProductsService {
         looseProductId: looseLinks[0]?.looseProductId ?? null,
         sellingPrice: mapping ? this.fromCents(Number(mapping.priceCents)) : null,
         currency: mapping?.currency || CURRENCY,
+        priceSince: mapping?.priceChangedAt ?? null,
         totalInventory,
         averageCost,
         hasSquareSync: mapping ? isSquareMapping(mapping) : false,

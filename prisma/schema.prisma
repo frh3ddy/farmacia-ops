@@ -1090,6 +1090,7 @@ model CatalogMapping {
   priceCents    Decimal? // Selling price in cents (from price_money.amount)
   currency      String? // Currency code (e.g., "USD")
   priceSyncedAt DateTime? // When price was last synced from Square
+  priceChangedAt DateTime? // Since when priceCents has been this; null: unknown. Set on a change by a DB trigger
 
   product  Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
   location Location? @relation(fields: [locationId], references: [id], onDelete: Cascade)
