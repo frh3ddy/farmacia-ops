@@ -3,6 +3,7 @@ import type { BarcodeKind, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { isSquareMapping } from '../inventory/square-sync';
 import { ProductArchiveService } from './product-archive';
+import { preferByHand } from './product-suppliers';
 
 type Db = Prisma.TransactionClient | PrismaService;
 type Loaded = Awaited<ReturnType<typeof load>>[number];
@@ -158,9 +159,14 @@ export class ProductMergeService {
     await tx.costApproval.deleteMany({ where: { ...from, cutoverId: { in: keptCutovers } } });
     await tx.costApproval.updateMany({ where: from, data: to });
     const keptSuppliers = await tx.supplierProduct.findMany({ where: to });
+    // A mark made by hand beats a preference left by receivings; the kept product's mark beats both.
+    const handPicked = keptSuppliers.some((s) => s.preferredByHand)
+      ? null
+      : await tx.supplierProduct.findFirst({ where: { ...from, preferredByHand: true } });
     await tx.supplierProduct.deleteMany({ where: { ...from, supplierId: { in: keptSuppliers.map((s) => s.supplierId) } } });
     const keptPrefers = keptSuppliers.some((s) => s.isPreferred);
-    await tx.supplierProduct.updateMany({ where: from, data: { ...to, ...(keptPrefers && { isPreferred: false }) } });
+    await tx.supplierProduct.updateMany({ where: from, data: { ...to, ...(keptPrefers && { isPreferred: false, preferredByHand: false }) } });
+    if (handPicked) await preferByHand(tx, keptId, handPicked.supplierId);
     const keptStores = (await tx.productStoreStatus.findMany({ where: to, select: { locationId: true } })).map((s) => s.locationId);
     await tx.productStoreStatus.deleteMany({ where: { ...from, locationId: { in: keptStores } } });
     await tx.productStoreStatus.updateMany({ where: from, data: to });

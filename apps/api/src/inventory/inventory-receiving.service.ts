@@ -273,14 +273,16 @@ export class InventoryReceivingService {
             productId: input.productId,
             isPreferred: true,
           },
-          select: { supplierId: true },
+          select: { supplierId: true, preferredByHand: true },
         });
 
         const isNewPreferred = !existingPreferred || existingPreferred.supplierId !== input.supplierId;
+        // A mark made by hand stays where it was put.
+        const takesPreference = !(isNewPreferred && existingPreferred?.preferredByHand);
 
         // If the receiving supplier is different from current preferred,
         // clear the old preferred flag so the new supplier becomes preferred
-        if (isNewPreferred) {
+        if (isNewPreferred && takesPreference) {
           await tx.supplierProduct.updateMany({
             where: {
               productId: input.productId,
@@ -301,12 +303,12 @@ export class InventoryReceivingService {
             supplierId: input.supplierId,
             productId: input.productId,
             cost: new Prisma.Decimal(input.unitCost),
-            isPreferred: true,
+            isPreferred: takesPreference,
             notes: `Auto-created from receiving ${receiving.id}`,
           },
           update: {
             cost: new Prisma.Decimal(input.unitCost),
-            isPreferred: true,
+            isPreferred: takesPreference,
           },
         });
 
