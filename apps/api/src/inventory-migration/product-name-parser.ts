@@ -49,8 +49,10 @@ const EMPTY_RESULT: ParsedProductName = {
 const FORM_RULES: Array<{ form: PharmaceuticalForm; pattern: RegExp }> = [
   { form: 'INHALER', pattern: /inhalador|inhalacion|nebuliz|turbuhaler|diskus|respimat|handihaler|\bmdi\b/ },
   { form: 'PATCH', pattern: /parche/ },
-  { form: 'SUPPOSITORY', pattern: /ovulo|supositorio/ },
+  { form: 'OVULE', pattern: /ovulo/ },
+  { form: 'SUPPOSITORY', pattern: /supositorio/ },
   { form: 'INJECTION', pattern: /iny/ },
+  { form: 'EFFERVESCENT_TABLET', pattern: /efervescente/ },
   { form: 'CAPSULE', pattern: /capsula|perla\b|\bcaps?\b/ },
   { form: 'TABLET', pattern: /tableta|comprimido|gragea|\btabs?\b/ },
   { form: 'CREAM', pattern: /crema/ },
@@ -60,10 +62,7 @@ const FORM_RULES: Array<{ form: PharmaceuticalForm; pattern: RegExp }> = [
   { form: 'DROPS', pattern: /gotas|gotero|solucion oftalmica|solucion otica/ },
   { form: 'SYRUP', pattern: /jarabe|elixir|\bjbe\b/ },
   { form: 'SUSPENSION', pattern: /suspension|\bsusp\b/ },
-  // ponytail: reconstituted oral powders (polvo para solución/suspensión oral)
-  // don't cleanly fit an existing enum bucket once mixed — OTHER rather than
-  // guessing SYRUP/SUSPENSION for a form the powder isn't yet in.
-  { form: 'OTHER', pattern: /polvo para (solucion|suspension)/ },
+  { form: 'POWDER', pattern: /\bpolvo\b/ },
   { form: 'CREAM', pattern: /locion/ },
   { form: 'SOLUTION', pattern: /solucion/ },
 ];

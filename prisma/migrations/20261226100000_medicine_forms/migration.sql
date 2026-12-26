@@ -1,0 +1,3 @@
+ALTER TYPE "PharmaceuticalForm" ADD VALUE 'EFFERVESCENT_TABLET';
+ALTER TYPE "PharmaceuticalForm" ADD VALUE 'OVULE';
+ALTER TYPE "PharmaceuticalForm" ADD VALUE 'POWDER';

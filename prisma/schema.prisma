@@ -385,6 +385,9 @@ enum PharmaceuticalForm {
   INHALER
   SOLUTION
   OTHER
+  EFFERVESCENT_TABLET
+  OVULE
+  POWDER
 }
 
 enum AdministrationRoute {

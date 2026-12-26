@@ -21,6 +21,7 @@ const FORM_LABELS: Record<string, string> = {
   CREAM: "Crema", OINTMENT: "Ungüento", GEL: "Gel", INJECTION: "Inyección",
   DROPS: "Gotas", SPRAY: "Spray", PATCH: "Parche", SUPPOSITORY: "Supositorio",
   INHALER: "Inhalador", SOLUTION: "Solución", OTHER: "Otro",
+  EFFERVESCENT_TABLET: "Tableta efervescente", OVULE: "Óvulo", POWDER: "Polvo",
 };
 const ROUTE_LABELS: Record<string, string> = {
   ORAL: "Oral", TOPICAL: "Tópica", INJECTABLE: "Inyectable", OPHTHALMIC: "Oftálmica",
@@ -88,6 +89,7 @@ function extractQuantity(presentation: string | null | undefined): number | null
 // presentation string ("Caja c/20 tabletas"), this one sits alone in a
 // product name and should stay "Tabletas".
 function pluralize(label: string): string {
+  if (label === "Tableta efervescente") return "Tabletas efervescentes";
   return /[aeiouáéíóúü]$/i.test(label) ? `${label}s` : `${label}es`;
 }
 
@@ -100,11 +102,11 @@ function pluralizeByCount(label: string, count: number): string {
 // apps/api/src/products/derived-naming.ts: a detected quantity only counts
 // discrete units (pluralize the form) for sólidos — for líquidos/semisólidos
 // it's a volume/weight, so "125" means "125 Ml", never "125 Suspensiónes".
-const SOLID_FORMS = new Set(["TABLET", "CAPSULE", "PATCH", "SUPPOSITORY", "INHALER", "OTHER"]);
+const SOLID_FORMS = new Set(["TABLET", "CAPSULE", "PATCH", "SUPPOSITORY", "INHALER", "OTHER", "EFFERVESCENT_TABLET", "OVULE"]);
 const LIQUID_FORMS = new Set(["SUSPENSION", "SYRUP", "DROPS", "INJECTION", "SPRAY", "SOLUTION"]);
 function inferQuantityUnitLabel(form: string): string {
   if (LIQUID_FORMS.has(form)) return "Ml";
-  if (!SOLID_FORMS.has(form)) return "G"; // CREAM, OINTMENT, GEL
+  if (!SOLID_FORMS.has(form)) return "G"; // CREAM, OINTMENT, GEL, POWDER
   return ""; // sólidos pluralize the form label instead, see deriveMedicineName
 }
 
