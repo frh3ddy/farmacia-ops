@@ -7,6 +7,7 @@ import { SquareClient } from 'square';
 import { createSquareClient } from '../square/square-client';
 import { findSquareVariationId, sendInventoryChanges, preferredMapping } from './square-sync';
 import { assertCutOver } from './cutover-gate';
+import { lockPreference } from '../products/product-suppliers';
 import { assertSoldAtLocation } from './sold-at-location';
 
 // ============================================================================
@@ -268,26 +269,16 @@ export class InventoryReceivingService {
 
       // 3. Update supplier product cost if supplier provided
       if (input.supplierId) {
-        const existingPreferred = await tx.supplierProduct.findFirst({
-          where: {
-            productId: input.productId,
-            isPreferred: true,
-          },
-          select: { supplierId: true, preferredByHand: true },
+        await lockPreference(tx, input.productId);
+        const marked = await tx.supplierProduct.findFirst({
+          where: { productId: input.productId, preferredByHand: true },
+          select: { supplierId: true },
         });
-
-        const isNewPreferred = !existingPreferred || existingPreferred.supplierId !== input.supplierId;
-        // A mark made by hand stays where it was put.
-        const takesPreference = !(isNewPreferred && existingPreferred?.preferredByHand);
-
-        // If the receiving supplier is different from current preferred,
-        // clear the old preferred flag so the new supplier becomes preferred
-        if (isNewPreferred && takesPreference) {
+        // A mark made by hand stays where it was put; without one the receiving supplier is preferred.
+        const takesPreference = !marked || marked.supplierId === input.supplierId;
+        if (takesPreference) {
           await tx.supplierProduct.updateMany({
-            where: {
-              productId: input.productId,
-              isPreferred: true,
-            },
+            where: { productId: input.productId, isPreferred: true, supplierId: { not: input.supplierId } },
             data: { isPreferred: false },
           });
         }
@@ -683,7 +674,7 @@ export class InventoryReceivingService {
   /** What a cost correction of `receiving` touches: shared by the save and its preview. */
   private async costCorrectionScope(
     tx: Prisma.TransactionClient,
-    receiving: { inventoryBatchId: string; productId: string; supplierId: string | null; receivedAt: Date },
+    receiving: { inventoryBatchId: string; productId: string; supplierId: string | null; receivedAt: Date; unitCost: Prisma.Decimal },
     { lock = false } = {},
   ) {
     const pieces = await tx.inventory.findMany({ where: { splitFromId: receiving.inventoryBatchId }, select: { id: true } });
@@ -697,9 +688,14 @@ export class InventoryReceivingService {
     });
     const transferred = await tx.transferLine.count({ where: { sourceInventoryId: { in: batchIds } } });
     const locked = transferred > 0 || consumptions.some((c) => c.adjustment?.type === 'BREAK_BULK_OUT' || (c.saleItem?._count.returns ?? 0) > 0);
-    // The supplier's current cost follows only its latest receiving of the product.
+    // The supplier's current cost follows only its latest receiving of the product,
+    // and only while it still is what that receiving charged (not a newer quote).
+    const listed = receiving.supplierId
+      ? await tx.supplierProduct.findUnique({ where: { supplierId_productId: { supplierId: receiving.supplierId, productId: receiving.productId } } })
+      : null;
     const supplierChanges =
       !!receiving.supplierId &&
+      (!listed || listed.cost.equals(receiving.unitCost)) &&
       (await tx.inventoryReceiving.count({
         where: { productId: receiving.productId, supplierId: receiving.supplierId, receivedAt: { gt: receiving.receivedAt } },
       })) === 0;
