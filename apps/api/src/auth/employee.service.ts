@@ -615,9 +615,8 @@ export class EmployeeService {
 
     // Check if PIN is unique at new location (if employee has PIN)
     if (employee.pin && employee.pinSalt) {
-      // We need to get the raw PIN... but we can't. So we skip this check here.
-      // The PIN uniqueness will be enforced when the employee first logs in.
-      // Alternative: require PIN to be re-entered when assigning to new location
+      // No PIN check here (the stored hash can't be compared across salts): loginWithPIN
+      // refuses a PIN two people of a store share (PIN_SHARED) until one gets a new one.
     }
 
     // Upsert assignment
