@@ -8,6 +8,7 @@ import { createSquareClient } from '../square/square-client';
 import { Prisma, PackagingType, PharmaceuticalForm, AdministrationRoute, Product } from '@prisma/client';
 import { findOrCreateActiveIngredient, findOrCreateMedicationDefinition } from './medication-definition';
 import { findOrCreateLaboratory } from './laboratory';
+import { refuseTakenBarcodes } from './barcode-owner';
 import { randomUUID } from 'crypto';
 import { deriveName, derivePresentation, type Substance } from './derived-naming';
 import { normalizeSearchAliases } from './catalog-search';
@@ -807,6 +808,9 @@ export class ProductsService {
       }
     }
 
+    const trimmedGtin = input.gtin?.trim().replace(/^0(\d{13})$/, '$1');
+    if (trimmedGtin) await refuseTakenBarcodes(this.prisma, [trimmedGtin], clientRequestId);
+
     if (supplierId) {
       const supplier = await this.prisma.supplier.findUnique({ where: { id: supplierId } });
       if (!supplier) {
@@ -1577,6 +1581,10 @@ export class ProductsService {
     };
     const taken = await skuTaken();
     if (taken) throw taken;
+    // A code this product already holds (main or extra) passes, even if shared at rest.
+    if (gtin && gtin !== product.gtin && !(await this.prisma.productBarcode.findFirst({ where: { productId, code: gtin } }))) {
+      await refuseTakenBarcodes(this.prisma, [gtin], productId);
+    }
 
     // PARTS mode: the name is always the built one, never edited directly (checked above).
     if (nameMode === 'PARTS') {

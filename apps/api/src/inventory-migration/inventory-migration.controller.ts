@@ -73,7 +73,8 @@ export class InventoryMigrationController {
     return { success: true, suppliers };
   }
 
-  /** `receivings90d` and `lastReceivedAt` are the session store's own, one per product line received. */
+  /** `receivings90d` and `lastReceivedAt` are the session store's own, one per product line received.
+   *  "Deshacer" removes the receiving, so it leaves the count. */
   @Get('suppliers')
   async getAllSuppliers(@Req() req: GuardedRequest) {
     const here = { locationId: req.currentLocation!.locationId, supplierId: { not: null } };

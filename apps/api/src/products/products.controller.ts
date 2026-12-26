@@ -665,10 +665,10 @@ export class ProductsController {
 
   /**
    * Replace a product's barcodes. A new main code goes to Square first.
-   * PUT /products/:id/barcodes  { main: string | null, extra: string[], retired: string[], allowDuplicate?: boolean }
+   * PUT /products/:id/barcodes  { main: string | null, extra: string[], retired: string[] }
    * Roles: OWNER
    * 409 BARCODE_TAKEN {productId, productName} when a code added in this PUT is already
-   * another product's (archived included), unless allowDuplicate is true. Codes the product
+   * another product's (archived included). Codes the product
    * already holds are not rechecked, so removing or retiring codes never 409s.
    */
   @Put(':id/barcodes')

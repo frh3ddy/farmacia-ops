@@ -229,7 +229,7 @@ describe('ProductBarcodeService: a code another product owns (Postgres)', () => 
         { productId: owner.id, code: retiredOwner, kind: 'RETIRED', retiredAt: new Date() },
       ],
     });
-    const taken = (c: string) => [409, { success: false, code: 'BARCODE_TAKEN', message: `El código ${c} ya es de otro producto: ${owner.name}`, productId: owner.id, productName: owner.name }];
+    const taken = (c: string) => [409, { success: false, code: 'BARCODE_TAKEN', message: `El código ${c} ya es de otro producto: ${owner.name}`, productId: owner.id, productName: owner.name, archived: false }];
 
     assert({
       given: "an extra code, a retired code and a new main code that another product owns (as its main, extra or retired)",
@@ -259,18 +259,18 @@ describe('ProductBarcodeService: a code another product owns (Postgres)', () => 
     });
   });
 
-  test('allowDuplicate lets a shared code through', async () => {
+  test('allowDuplicate no longer lets a shared code through', async () => {
     const { barcodes } = barcodesWithSquare();
     const mine = await newProduct();
     const owner = await newProduct();
 
-    const saved = await barcodes.setBarcodes(mine.id, { main: mine.gtin, extra: [owner.gtin!], retired: [], allowDuplicate: true });
+    const r = (await refusal(barcodes.setBarcodes(mine.id, { main: mine.gtin, extra: [owner.gtin!], retired: [], allowDuplicate: true } as any))) as any;
 
     assert({
       given: 'a code another product owns, sent with allowDuplicate: true',
-      should: 'save it on both products (duplicates stay legal)',
-      actual: [codes(saved)[1], await prisma.product.count({ where: { gtin: owner.gtin } })],
-      expected: [[owner.gtin], 1],
+      should: 'refuse it',
+      actual: [r[0], r[1]?.productId],
+      expected: [409, owner.id],
     });
   });
 
@@ -286,21 +286,6 @@ describe('ProductBarcodeService: a code another product owns (Postgres)', () => 
       should: 'refuse it, naming the SKU owner',
       actual: [r[0], r[1]?.productId, r[1]?.productName],
       expected: [409, owner.id, owner.name],
-    });
-  });
-
-  test('only the boolean true overrides allowDuplicate', async () => {
-    const { barcodes } = barcodesWithSquare();
-    const mine = await newProduct();
-    const owner = await newProduct();
-
-    const r = (await refusal(barcodes.setBarcodes(mine.id, { main: mine.gtin, extra: [owner.gtin!], retired: [], allowDuplicate: 'false' as any }))) as any;
-
-    assert({
-      given: "a code another product owns, sent with allowDuplicate as the string 'false'",
-      should: 'still refuse it',
-      actual: [r[0], r[1]?.productId],
-      expected: [409, owner.id],
     });
   });
 
@@ -385,6 +370,77 @@ describe('ProductsService.createCategory (Postgres)', () => {
         [404, 'Categoría no encontrada'],
         [409, 'Ya existe esa categoría'],
       ],
+    });
+  });
+});
+
+describe('A barcode another product owns, outside the barcode screen', () => {
+  const refused = async (p: Promise<unknown>) =>
+    p.then(
+      () => 'done',
+      (e: any) => [e.getStatus?.(), e.getResponse?.().code],
+    );
+
+  test('editing a product', async () => {
+    const { products, square } = barcodesWithSquare();
+    const mine = await newProduct();
+    const owner = await newProduct();
+
+    assert({
+      given: "another product's barcode typed into Editar producto",
+      should: 'refuse it before Square is told',
+      actual: [await refused(products.updateProduct(mine.id, { gtin: owner.gtin! })), square.mock.calls.length],
+      expected: [[409, 'BARCODE_TAKEN'], 0],
+    });
+  });
+
+  test('making an extra code the main one when it is already shared', async () => {
+    const { products } = barcodesWithSquare();
+    const shared = code();
+    await newProduct({ gtin: shared });
+    const mine = await newProduct();
+    await prisma.productBarcode.create({ data: { productId: mine.id, code: shared, kind: 'EXTRA' } });
+
+    assert({
+      given: 'a code this product already holds, though another does too',
+      should: 'save it as the main code',
+      actual: await refused(products.updateProduct(mine.id, { gtin: shared })),
+      expected: 'done',
+    });
+  });
+
+  test('creating a product', async () => {
+    const { products } = barcodesWithSquare();
+    const owner = await newProduct();
+    const name = `Codigos-${unique()}`;
+
+    const actual = await refused(
+      products.createProduct({ name, gtin: owner.gtin!, sellingPrice: 10, locationId: centro, syncToSquare: false }),
+    );
+
+    assert({
+      given: "a new product with another product's barcode",
+      should: 'refuse it and create nothing',
+      actual: [actual, await prisma.product.count({ where: { name } })],
+      expected: [[409, 'BARCODE_TAKEN'], 0],
+    });
+  });
+});
+
+describe('A barcode an archived product owns', () => {
+  test('creating a product with it', async () => {
+    const { products } = barcodesWithSquare();
+    const owner = await newProduct({ isDiscontinued: true });
+
+    const refusal: any = await products
+      .createProduct({ name: `Codigos-${unique()}`, gtin: owner.gtin!, sellingPrice: 10, locationId: centro, syncToSquare: false })
+      .catch((e: any) => e.getResponse());
+
+    assert({
+      given: "an archived product's barcode",
+      should: 'say its owner is archived, so staff know why they cannot find it',
+      actual: [refusal.archived, refusal.message],
+      expected: [true, `El código ${owner.gtin} ya es de otro producto: ${owner.name} (archivado)`],
     });
   });
 });

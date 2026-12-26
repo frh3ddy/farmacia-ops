@@ -7,7 +7,8 @@ type ActiveIngredientOption = { id: string; name: string };
 type MedicationType = "GENERIC" | "BRAND" | "SIMILAR";
 type PharmaceuticalForm =
   | "TABLET" | "CAPSULE" | "SUSPENSION" | "SYRUP" | "CREAM" | "OINTMENT" | "GEL"
-  | "INJECTION" | "DROPS" | "SPRAY" | "PATCH" | "SUPPOSITORY" | "INHALER" | "SOLUTION" | "OTHER";
+  | "INJECTION" | "DROPS" | "SPRAY" | "PATCH" | "SUPPOSITORY" | "INHALER" | "SOLUTION" | "OTHER"
+  | "EFFERVESCENT_TABLET" | "OVULE" | "POWDER";
 type AdministrationRoute =
   | "ORAL" | "TOPICAL" | "INJECTABLE" | "OPHTHALMIC" | "OTIC" | "NASAL" | "RECTAL"
   | "VAGINAL" | "INHALED" | "SUBLINGUAL" | "OTHER";
@@ -26,6 +27,7 @@ const MEDICATION_TYPES: { value: MedicationType; label: string }[] = [
 
 const FORMS: { value: PharmaceuticalForm; label: string }[] = [
   { value: "TABLET", label: "Tableta" },
+  { value: "EFFERVESCENT_TABLET", label: "Tableta efervescente" },
   { value: "CAPSULE", label: "Cápsula" },
   { value: "SUSPENSION", label: "Suspensión" },
   { value: "SYRUP", label: "Jarabe" },
@@ -37,6 +39,8 @@ const FORMS: { value: PharmaceuticalForm; label: string }[] = [
   { value: "SPRAY", label: "Spray" },
   { value: "PATCH", label: "Parche" },
   { value: "SUPPOSITORY", label: "Supositorio" },
+  { value: "OVULE", label: "Óvulo" },
+  { value: "POWDER", label: "Polvo" },
   { value: "INHALER", label: "Inhalador" },
   { value: "SOLUTION", label: "Solución" },
   { value: "OTHER", label: "Otro" },

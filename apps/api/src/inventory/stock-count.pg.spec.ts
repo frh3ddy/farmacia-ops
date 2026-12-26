@@ -50,7 +50,7 @@ describe('StockCountService.start', () => {
       given: 'an open count at a store',
       should: 'refuse a second one for that store',
       actual: await outcome(counts.start(locationId, 'owner')),
-      expected: 'Ya hay un conteo inicial abierto en esta sucursal',
+      expected: 'Ya hay un conteo general abierto en esta sucursal',
     });
   });
 
@@ -199,7 +199,7 @@ describe('StockCountService.recordCount', () => {
       given: 'an ended session',
       should: 'refuse the count and leave the stock',
       actual: [await outcome(counts.recordCount(id, { locationId, productId, countedQuantity: 0, countedBy: 'e1' })), await stock(productId, locationId)],
-      expected: ['El conteo inicial ya terminó', 3],
+      expected: ['El conteo general ya terminó', 3],
     });
   });
 });
@@ -220,8 +220,8 @@ describe('A Corrección de Conteo during a Conteo inicial', () => {
         await stock(productId, locationId),
       ],
       expected: [
-        'Hay un conteo inicial abierto en esta sucursal; registra el conteo ahí',
-        'Hay un conteo inicial abierto en esta sucursal; registra el conteo ahí',
+        'Hay un conteo general abierto en esta sucursal; registra el conteo ahí',
+        'Hay un conteo general abierto en esta sucursal; registra el conteo ahí',
         8,
       ],
     });

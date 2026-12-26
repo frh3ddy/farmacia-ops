@@ -30,6 +30,9 @@ const FORM_LABELS: Record<PharmaceuticalForm, string> = {
   INHALER: 'Inhalador',
   SOLUTION: 'Solución',
   OTHER: 'Otro',
+  EFFERVESCENT_TABLET: 'Tableta efervescente',
+  OVULE: 'Óvulo',
+  POWDER: 'Polvo',
 };
 
 const PACKAGING_LABELS: Record<PackagingType, string> = {
@@ -45,14 +48,14 @@ const PACKAGING_LABELS: Record<PackagingType, string> = {
   BOX: 'Caja',
 };
 
-const SOLID_FORMS = new Set<PharmaceuticalForm>(['TABLET', 'CAPSULE', 'PATCH', 'SUPPOSITORY', 'INHALER', 'OTHER']);
+const SOLID_FORMS = new Set<PharmaceuticalForm>(['TABLET', 'CAPSULE', 'PATCH', 'SUPPOSITORY', 'INHALER', 'OTHER', 'EFFERVESCENT_TABLET', 'OVULE']);
 const LIQUID_FORMS = new Set<PharmaceuticalForm>(['SUSPENSION', 'SYRUP', 'DROPS', 'INJECTION', 'SPRAY', 'SOLUTION']);
 
 /** sólidos -> piezas, líquidos -> ml, semisólidos (Crema/Ungüento/Gel) -> g. */
 export function inferQuantityUnit(form: PharmaceuticalForm): 'piezas' | 'ml' | 'g' {
   if (SOLID_FORMS.has(form)) return 'piezas';
   if (LIQUID_FORMS.has(form)) return 'ml';
-  return 'g'; // CREAM, OINTMENT, GEL
+  return 'g'; // CREAM, OINTMENT, GEL, POWDER
 }
 
 function sortByOrder(substances: Substance[]): Substance[] {
@@ -82,6 +85,7 @@ export function deriveName(substances: Substance[], form: PharmaceuticalForm): s
 // pluralized too (see derivePresentation's nested-packaging branch below).
 function pluralize(label: string): string {
   const lower = label.toLowerCase();
+  if (lower === 'tableta efervescente') return 'tabletas efervescentes';
   return /[aeiouáéíóúü]$/.test(lower) ? `${lower}s` : `${lower}es`;
 }
 

@@ -367,9 +367,9 @@ describe('ProductsService.createProduct with a barcode', () => {
 
     assert({
       given: 'a second product created with a barcode the first one has',
-      should: 'still create it',
+      should: 'refuse it',
       actual: status,
-      expected: 201,
+      expected: 409,
     });
   });
 
@@ -392,7 +392,7 @@ describe('ProductsService.createProduct with a barcode', () => {
 
   test('a product sent to Square later', async () => {
     const { products, square } = productsWithSquare();
-    const gtin = '3664798067460';
+    const gtin = '7502216790015';
     const { product } = await create(products, { gtin, syncToSquare: false });
     await products.syncUnsyncedProducts(centro);
     const call = square.catalog.object.upsert.mock.calls.findIndex((c: any) => c[0].object.itemData.name === product?.name);

@@ -167,15 +167,15 @@ export class AuthService {
     this.assertLoginNotLocked(loginKey);
 
     // Find employee by email
-    const employee = await this.prisma.employee.findUnique({
-      where: { email },
-      include: {
-        assignments: {
-          where: { isActive: true },
-          include: { location: true },
-        },
-      },
-    });
+    const include = { assignments: { where: { isActive: true }, include: { location: true } } };
+    // Exact first; otherwise whatever its capitals, as password recovery does. Case-insensitive
+    // equals is an ILIKE, so "_" and "%" are escaped to match only themselves.
+    const employee =
+      (await this.prisma.employee.findUnique({ where: { email }, include })) ??
+      (await this.prisma.employee.findFirst({
+        where: { email: { equals: email.trim().replace(/[\\%_]/g, '\\$&'), mode: 'insensitive' } },
+        include,
+      }));
 
     if (!employee) {
       this.recordFailedLogin(loginKey);

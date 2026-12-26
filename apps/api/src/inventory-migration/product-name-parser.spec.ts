@@ -295,3 +295,26 @@ describe('medicineEntryToParsed', () => {
     expect(parsed.brand).toBe('Glucovance');
   });
 });
+
+describe('parseProductName forms the board added', () => {
+  it('tells an effervescent tablet, an ovule and a powder apart', () => {
+    const form = (forma: string) => medicineEntryToParsed({ formaFarmaceutica: forma } as MedicineEntry).form;
+    expect(form('Tableta efervescente')).toBe('EFFERVESCENT_TABLET');
+    expect(form('Óvulo')).toBe('OVULE');
+    expect(form('Polvo para solución oral')).toBe('POWDER');
+    expect(form('Supositorio')).toBe('SUPPOSITORY');
+    expect(form('Polvo para solución inyectable')).toBe('INJECTION');
+  });
+});
+
+describe('parseProductName effervescent forms that are not tablets', () => {
+  it('keeps effervescent powder and granules as powder', () => {
+    const form = (forma: string) => medicineEntryToParsed({ formaFarmaceutica: forma } as MedicineEntry).form;
+    expect([form('Polvo efervescente'), form('Granulado efervescente'), form('Comprimido efervescente'), form('Efervescente')]).toEqual([
+      'POWDER',
+      'POWDER',
+      'EFFERVESCENT_TABLET',
+      'EFFERVESCENT_TABLET',
+    ]);
+  });
+});
