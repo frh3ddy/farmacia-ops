@@ -374,21 +374,18 @@ export class AuthService {
       },
     });
 
-    // Find matching employee
-    let matchedEmployee = null;
-    for (const employee of employees) {
-      if (employee.pin && employee.pinSalt) {
-        // Check lockout
-        if (employee.pinLockedUntil && new Date() < employee.pinLockedUntil) {
-          continue; // Skip locked employees
-        }
-
-        if (this.verifyPIN(pin, employee.pin, employee.pinSalt)) {
-          matchedEmployee = employee;
-          break;
-        }
-      }
+    // Find matching employee. The PIN alone picks the person, so every match
+    // counts: with two, either one would get the other's session and role.
+    const matches = employees.filter((e) => e.pin && e.pinSalt && this.verifyPIN(pin, e.pin, e.pinSalt));
+    if (matches.length > 1) {
+      // Not a failed attempt: the PIN is right, and locking the device would not fix it.
+      throw new HttpException(
+        { success: false, message: 'Ese PIN lo usa más de una persona en esta sucursal. Pídele al dueño que te ponga uno nuevo.', code: AuthErrorCode.PIN_SHARED },
+        HttpStatus.CONFLICT
+      );
     }
+    // A locked-out employee reads as no match, as before.
+    const matchedEmployee = matches.find((e) => !e.pinLockedUntil || new Date() >= e.pinLockedUntil) ?? null;
 
     if (!matchedEmployee) {
       this.recordFailedLogin(lockoutKey);
