@@ -117,19 +117,39 @@ describe('markPreferredSupplier', () => {
     });
   });
 
+  /** What the app reads as last paid: the newest history row that isn't a quote. */
+  const lastPaid = async (productId: string) =>
+    Number((await prisma.supplierCostHistory.findFirstOrThrow({ where: { productId, source: { not: 'QUOTE' } }, orderBy: { effectiveAt: 'desc' } })).unitCost);
+  const current = async (productId: string) =>
+    (await prisma.supplierCostHistory.findMany({ where: { productId, isCurrent: true } })).map((h) => [Number(h.unitCost), h.source]);
+
   test('correcting the cost of a receiving older than a quote', async () => {
     const [productId, a] = [await product(), await supplier()];
     const { receiving: first } = await receive(productId, a, 10);
     await addSupplierQuote(prisma, productId, a, 8);
     const preview = await receiving.previewCostCorrection(first.id, 11);
     await receiving.correctCost(first.id, 11);
-    const history = await prisma.supplierCostHistory.findFirstOrThrow({ where: { productId, supplierId: a, isCurrent: true } });
+    await receiving.correctCost(first.id, 12);
 
     assert({
-      given: 'a quote newer than the receiving being corrected',
-      should: 'leave the quoted price as the current one, and say so in the preview',
-      actual: [await rows(productId, a), Number(history.unitCost), preview.supplier?.changes],
-      expected: [[[true, false, 8]], 8, false],
+      given: 'a quote newer than the receiving being corrected, twice',
+      should: 'leave the quoted price current, and record the corrected cost as last paid',
+      actual: [await rows(productId, a), await current(productId), await lastPaid(productId), preview.supplier?.changes],
+      expected: [[[true, false, 8]], [[8, 'QUOTE']], 12, false],
+    });
+  });
+
+  test('correcting a receiving whose quote has the same price', async () => {
+    const [productId, a] = [await product(), await supplier()];
+    const { receiving: first } = await receive(productId, a, 10);
+    await addSupplierQuote(prisma, productId, a, 10);
+    await receiving.correctCost(first.id, 11);
+
+    assert({
+      given: 'a quote equal to what the receiving charged',
+      should: 'still keep the quote',
+      actual: [await rows(productId, a), await current(productId), await lastPaid(productId)],
+      expected: [[[true, false, 10]], [[10, 'QUOTE']], 11],
     });
   });
 
@@ -162,9 +182,9 @@ describe('addSupplierQuote', () => {
     });
     assert({
       given: 'the two quotes',
-      should: 'record both as MANUAL, only the last one current',
+      should: 'record both as QUOTE, only the last one current',
       actual: history.map((h) => [Number(h.unitCost), h.source, h.isCurrent]),
-      expected: [[8, 'MANUAL', false], [9, 'MANUAL', true]],
+      expected: [[8, 'QUOTE', false], [9, 'QUOTE', true]],
     });
     assert({ given: 'quotes', should: 'leave the stock as it was', actual: await lots(), expected: before });
   });

@@ -556,7 +556,7 @@ export class InventoryReceivingService {
       const receiving = await tx.inventoryReceiving.findUnique({ where: { id: receivingId } });
       if (!receiving) throw new NotFoundException(`Receiving ${receivingId} not found`);
 
-      const { batchIds, consumptions, blocked, supplierChanges } = await this.costCorrectionScope(tx, receiving, { lock: true });
+      const { batchIds, consumptions, blocked, supplierChanges, quotedSince } = await this.costCorrectionScope(tx, receiving, { lock: true });
       if (blocked) throw new ConflictException(blocked);
 
       await tx.inventoryReceiving.update({ where: { id: receivingId }, data: { unitCost: cost, totalCost: cost.mul(receiving.quantity) } });
@@ -594,8 +594,10 @@ export class InventoryReceivingService {
         }
       }
 
-      if (!supplierChanges) return;
       const key = { supplierId: receiving.supplierId!, productId: receiving.productId };
+      // The quote stays the supplier's price; the history still needs what was really paid.
+      if (quotedSince) await tx.supplierCostHistory.create({ data: { ...key, unitCost: cost, effectiveAt: new Date(), source: 'MANUAL', isCurrent: false } });
+      if (!supplierChanges) return;
       await tx.supplierProduct.updateMany({ where: key, data: { cost } });
       await tx.supplierCostHistory.updateMany({ where: { ...key, isCurrent: true }, data: { isCurrent: false } });
       await tx.supplierCostHistory.create({ data: { ...key, unitCost: cost, effectiveAt: new Date(), source: 'MANUAL', isCurrent: true } });
@@ -674,7 +676,7 @@ export class InventoryReceivingService {
   /** What a cost correction of `receiving` touches: shared by the save and its preview. */
   private async costCorrectionScope(
     tx: Prisma.TransactionClient,
-    receiving: { inventoryBatchId: string; productId: string; supplierId: string | null; receivedAt: Date; unitCost: Prisma.Decimal },
+    receiving: { inventoryBatchId: string; productId: string; supplierId: string | null; receivedAt: Date },
     { lock = false } = {},
   ) {
     const pieces = await tx.inventory.findMany({ where: { splitFromId: receiving.inventoryBatchId }, select: { id: true } });
@@ -688,19 +690,20 @@ export class InventoryReceivingService {
     });
     const transferred = await tx.transferLine.count({ where: { sourceInventoryId: { in: batchIds } } });
     const locked = transferred > 0 || consumptions.some((c) => c.adjustment?.type === 'BREAK_BULK_OUT' || (c.saleItem?._count.returns ?? 0) > 0);
-    // The supplier's current cost follows only its latest receiving of the product,
-    // and only while it still is what that receiving charged (not a newer quote).
-    const listed = receiving.supplierId
-      ? await tx.supplierProduct.findUnique({ where: { supplierId_productId: { supplierId: receiving.supplierId, productId: receiving.productId } } })
-      : null;
-    const supplierChanges =
+    // The supplier's current cost follows only its latest receiving of the product, and not over a newer quote.
+    const latest =
       !!receiving.supplierId &&
-      (!listed || listed.cost.equals(receiving.unitCost)) &&
       (await tx.inventoryReceiving.count({
         where: { productId: receiving.productId, supplierId: receiving.supplierId, receivedAt: { gt: receiving.receivedAt } },
       })) === 0;
+    const quotedSince =
+      latest &&
+      (await tx.supplierCostHistory.count({
+        where: { productId: receiving.productId, supplierId: receiving.supplierId!, isCurrent: true, source: 'QUOTE' },
+      })) > 0;
+    const supplierChanges = latest && !quotedSince;
 
-    return { batchIds, consumptions, blocked: locked ? COST_LOCKED : null, supplierChanges };
+    return { batchIds, consumptions, blocked: locked ? COST_LOCKED : null, supplierChanges, quotedSince };
   }
 
   // --------------------------------------------------------------------------

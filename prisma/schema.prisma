@@ -1175,7 +1175,7 @@ model SupplierCostHistory {
   supplierId  String
   unitCost    Decimal
   effectiveAt DateTime
-  source      String // "MIGRATION" | "INVENTORY_UPDATE" | "MANUAL"
+  source      String // "MIGRATION" | "INVENTORY_UPDATE" | "MANUAL" | "QUOTE"
   isCurrent   Boolean  @default(true)
   createdAt   DateTime @default(now())
 
