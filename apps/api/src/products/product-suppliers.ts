@@ -55,6 +55,6 @@ export async function addSupplierQuote(prisma: PrismaService, productId: string,
   await prisma.$transaction(async (tx) => {
     await tx.supplierProduct.upsert({ where: { supplierId_productId: key }, create: { ...key, cost: price }, update: { cost: price } });
     await tx.supplierCostHistory.updateMany({ where: { ...key, isCurrent: true }, data: { isCurrent: false } });
-    await tx.supplierCostHistory.create({ data: { ...key, unitCost: price, effectiveAt: new Date(), source: 'MANUAL', isCurrent: true } });
+    await tx.supplierCostHistory.create({ data: { ...key, unitCost: price, effectiveAt: new Date(), source: 'QUOTE', isCurrent: true } });
   });
 }
