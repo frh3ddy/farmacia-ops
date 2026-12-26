@@ -64,6 +64,7 @@ export class DataController {
       include: {
         category: true,
         catalogMappings: {
+          omit: { priceChangedAt: true }, // cashiers read this list; the date goes with cost
           include: {
             location: true,
           },
