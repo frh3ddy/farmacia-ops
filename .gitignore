@@ -100,3 +100,4 @@ graphify-out/
 
 # local snapshots/exports (e.g. Square catalog dump, not source of truth)
 data/
+price-since-written-*.json
