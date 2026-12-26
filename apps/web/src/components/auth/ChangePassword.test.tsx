@@ -23,7 +23,7 @@ describe("ChangePassword", () => {
     expect(vi.mocked(apiFetch)).not.toHaveBeenCalled();
 
     submit("old-password", "new-password", "new-password");
-    expect(await screen.findByText("Contraseña actualizada")).toBeTruthy();
+    expect(await screen.findByText(/^Contraseña actualizada/)).toBeTruthy();
     expect(vi.mocked(apiFetch)).toHaveBeenCalledWith("/auth/password/change", {
       method: "POST",
       body: JSON.stringify({ currentPassword: "old-password", newPassword: "new-password" }),
