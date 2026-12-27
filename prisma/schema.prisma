@@ -1010,6 +1010,7 @@ enum RecurringPeriodRule {
   DUE_MONTH
   PREVIOUS_MONTH
   BILL_MONTHS // the months the frequency spans, before the due month
+  BILL_MONTHS_WITH_DUE // the months the frequency spans, ending with the due month; not for weekly rules
 }
 
 /// How a Square team member is paid in recurring payroll.

@@ -90,6 +90,7 @@ function ruleData(rule: RecurringRuleInput) {
   }
   const periodRule = rule.periodRule ?? 'DUE_MONTH';
   if (!oneOf(RecurringPeriodRule, periodRule)) refuse('Regla de periodo no válida');
+  if (periodRule === 'BILL_MONTHS_WITH_DUE' && byWeekday) refuse('Esa regla de periodo no aplica a gastos semanales o quincenales');
   if (rule.remindDaysBefore != null && ![0, 1, 3, 7].includes(rule.remindDaysBefore)) refuse('El aviso debe ser 0, 1, 3 o 7 días antes');
   if (rule.remindTime != null && !HH_MM.test(rule.remindTime)) refuse('La hora del aviso debe ser HH:mm');
   if (rule.autoPaid && kind !== 'FIXED') refuse('El pago automático solo aplica a montos fijos');

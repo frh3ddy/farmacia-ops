@@ -1,0 +1,1 @@
+ALTER TYPE "RecurringPeriodRule" ADD VALUE 'BILL_MONTHS_WITH_DUE';
