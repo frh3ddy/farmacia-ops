@@ -48,12 +48,14 @@ export function dueDates(rule: OccurrenceRule, until: string): string[] {
  * - PAYROLL (periodRule ignored), or a weekly bill: since the previous due date, up to the day before.
  * - DUE_MONTH: the due date's month. PREVIOUS_MONTH: the month before.
  * - BILL_MONTHS: the months the frequency spans, before the due month.
+ * - BILL_MONTHS_WITH_DUE: the months the frequency spans, ending with the due month.
  */
 export function occurrencePeriod(rule: OccurrenceRule, due: string): { start: string; end: string } {
   if (rule.kind === 'PAYROLL' || (rule.periodRule === 'BILL_MONTHS' && rule.freq in WEEK_STEP)) {
     return { start: previousDue(rule, due), end: addDays(due, -1) };
   }
   if (rule.periodRule === 'DUE_MONTH') return { start: inMonth(due, 0, 1), end: monthEnd(due) };
+  if (rule.periodRule === 'BILL_MONTHS_WITH_DUE') return { start: inMonth(due, 1 - MONTH_STEP[rule.freq], 1), end: monthEnd(due) };
   const months = rule.periodRule === 'BILL_MONTHS' ? MONTH_STEP[rule.freq] : 1;
   return { start: inMonth(due, -months, 1), end: monthEnd(inMonth(due, -1, 1)) };
 }

@@ -46,6 +46,7 @@ describe('RecurringExpenseService rules', () => {
       [{ freq: 'BIWEEKLY', weekday: 7 }, 'Indica el día de la semana (0 domingo a 6 sábado)'],
       [{ startDate: '1 dic' }, 'La fecha de inicio debe ser AAAA-MM-DD'],
       [{ periodRule: 'NEXT_MONTH' }, 'Regla de periodo no válida'],
+      [{ freq: 'WEEKLY', weekday: 6, periodRule: 'BILL_MONTHS_WITH_DUE' }, 'Esa regla de periodo no aplica a gastos semanales o quincenales'],
       [{ remindDaysBefore: 2 }, 'El aviso debe ser 0, 1, 3 o 7 días antes'],
       [{ remindTime: '25:00' }, 'La hora del aviso debe ser HH:mm'],
       [{ kind: 'VARIES', autoPaid: true }, 'El pago automático solo aplica a montos fijos'],
@@ -60,6 +61,18 @@ describe('RecurringExpenseService rules', () => {
       should: 'refuse each with its reason and record nothing',
       actual: [outcomes, await prisma.recurringExpense.count({ where: { locationId } })],
       expected: [cases.map(([, message]) => message), 0],
+    });
+  });
+
+  test('a bill that covers its due month and the one before', async () => {
+    const locationId = await newLocation();
+    const luz = await service.createRule(rent(locationId, { type: 'UTILITIES', name: 'Luz', freq: 'BIMONTHLY', dayOfMonth: 27, periodRule: 'BILL_MONTHS_WITH_DUE' }));
+
+    assert({
+      given: 'a bimonthly rule saved with the period that includes the due month',
+      should: 'keep the rule',
+      actual: (await prisma.recurringExpense.findUniqueOrThrow({ where: { id: luz.id } })).periodRule,
+      expected: 'BILL_MONTHS_WITH_DUE',
     });
   });
 

@@ -104,6 +104,34 @@ describe('occurrencePeriod', () => {
       actual: occurrencePeriod(rule({ freq: 'WEEKLY', periodRule: 'BILL_MONTHS', dayOfMonth: null, weekday: 6 }), '2026-12-05'),
       expected: { start: '2026-11-28', end: '2026-12-04' },
     });
+
+    assert({
+      given: 'a bimonthly bill due in December that includes its due month',
+      should: 'cover November–December',
+      actual: occurrencePeriod(rule({ freq: 'BIMONTHLY', periodRule: 'BILL_MONTHS_WITH_DUE', dayOfMonth: 27 }), '2026-12-27'),
+      expected: { start: '2026-11-01', end: '2026-12-31' },
+    });
+
+    assert({
+      given: 'the same bill due in February',
+      should: 'cover January to the end of February',
+      actual: occurrencePeriod(rule({ freq: 'BIMONTHLY', periodRule: 'BILL_MONTHS_WITH_DUE', dayOfMonth: 27 }), '2027-02-27'),
+      expected: { start: '2027-01-01', end: '2027-02-28' },
+    });
+
+    assert({
+      given: 'a yearly bill due in March that includes its due month',
+      should: 'cover the twelve months ending in March',
+      actual: occurrencePeriod(rule({ freq: 'YEARLY', periodRule: 'BILL_MONTHS_WITH_DUE' }), '2027-03-01'),
+      expected: { start: '2026-04-01', end: '2027-03-31' },
+    });
+
+    assert({
+      given: 'a monthly bill that includes its due month',
+      should: 'cover the due month',
+      actual: occurrencePeriod(rule({ periodRule: 'BILL_MONTHS_WITH_DUE' }), '2026-12-15'),
+      expected: { start: '2026-12-01', end: '2026-12-31' },
+    });
   });
 
   test('payroll', () => {
