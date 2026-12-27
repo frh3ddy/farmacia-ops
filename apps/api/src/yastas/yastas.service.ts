@@ -24,13 +24,98 @@ export class YastasService {
     return wallet;
   }
 
+  /**
+   * Books a request once: a resend of `clientRequestId` answers with what the
+   * first one recorded, also when both arrive together (the loser of the unique
+   * index finds the winner's row). The same id with other data is refused.
+   */
+  private async once<T>(
+    clientRequestId: string | undefined,
+    find: (id: string) => Promise<T | null>,
+    same: (done: T) => boolean,
+    write: () => Promise<T>,
+  ): Promise<T> {
+    const replay = async () => {
+      const done = clientRequestId ? await find(clientRequestId) : null;
+      if (done && !same(done)) {
+        throw new HttpException(
+          { success: false, message: 'Esa solicitud ya se registró con otros datos' },
+          HttpStatus.CONFLICT,
+        );
+      }
+      return done;
+    };
+    const done = await replay();
+    if (done) return done;
+    try {
+      return await write();
+    } catch (error) {
+      const raced = await replay();
+      if (raced) return raced;
+      throw error;
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Top-up — float added at Yastás.
+  // --------------------------------------------------------------------------
+  async recordLoad(input: { locationId: string; amount: number; createdBy: string; clientRequestId?: string }) {
+    if (!(Number(input.amount) > 0)) {
+      throw new HttpException(
+        { success: false, message: 'El monto debe ser mayor que cero' },
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+    const amount = new Prisma.Decimal(input.amount);
+
+    return this.once(
+      input.clientRequestId,
+      (clientRequestId) => this.prisma.walletMovement.findUnique({ where: { clientRequestId }, include: { wallet: true } }),
+      (done) => done.wallet.locationId === input.locationId && done.amount.eq(amount),
+      async () => {
+        const wallet = await this.prisma.yastasWallet.findFirst({
+          where: { locationId: input.locationId, movements: { some: { type: WalletMovementType.OPENING_BALANCE } } },
+        });
+        if (!wallet) {
+          throw new HttpException(
+            { success: false, message: 'Esta sucursal todavía no tiene saldo inicial de Yastás' },
+            HttpStatus.NOT_FOUND,
+          );
+        }
+        return this.prisma.$transaction(async (tx) => {
+          const movement = await tx.walletMovement.create({
+            data: {
+              walletId: wallet.id,
+              type: WalletMovementType.LOAD,
+              amount,
+              createdBy: input.createdBy,
+              clientRequestId: input.clientRequestId || null, // "" is no id
+            },
+          });
+          const updated = await tx.yastasWallet.update({ where: { id: wallet.id }, data: { balance: { increment: amount } } });
+          return { ...movement, wallet: updated };
+        });
+      },
+    );
+  }
+
+  /** What moved a store's balance, newest first. */
+  async listMovements(locationId: string) {
+    return this.prisma.walletMovement.findMany({
+      where: { wallet: { locationId } },
+      include: { transfer: { select: { fromLocationId: true, toLocationId: true } } },
+      orderBy: { createdAt: 'desc' },
+      take: 200,
+    });
+  }
+
   // --------------------------------------------------------------------------
   // Opening balance cutover — one-time per location, go-live seed. Mirrors
   // scripts/seed-yastas-opening-balance.ts; refuses a second OPENING_BALANCE
   // movement for the same wallet (app-enforced, not a DB constraint).
   // --------------------------------------------------------------------------
   async setOpeningBalance(locationId: string, amount: number) {
-    if (!amount || amount < 0) {
+    if (!(Number(amount) >= 0) || amount === null) {
       throw new HttpException(
         { success: false, message: 'El monto no puede ser negativo' },
         HttpStatus.BAD_REQUEST,
@@ -80,6 +165,7 @@ export class YastasService {
     employeeId: string;
     faceAmount: number;
     yastasReceiptRef?: string;
+    clientRequestId?: string;
   }) {
     if (!input.faceAmount || input.faceAmount <= 0) {
       throw new HttpException(
@@ -88,33 +174,47 @@ export class YastasService {
       );
     }
 
-    const wallet = await this.getWalletOrThrow(input.locationId);
     const faceAmount = new Prisma.Decimal(input.faceAmount);
 
-    return this.prisma.$transaction(async (tx) => {
-      const operation = await tx.yastasOperation.create({
-        data: {
-          employeeId: input.employeeId,
-          locationId: input.locationId,
-          direction: YastasOperationDirection.OUT,
-          faceAmount,
-          yastasReceiptRef: input.yastasReceiptRef,
-        },
-      });
-      await tx.walletMovement.create({
-        data: {
-          walletId: wallet.id,
-          type: WalletMovementType.OPERATION_CREDIT,
-          amount: faceAmount,
-          relatedOperationId: operation.id,
-        },
-      });
-      const updatedWallet = await tx.yastasWallet.update({
-        where: { id: wallet.id },
-        data: { balance: { increment: faceAmount } },
-      });
-      return { operation, wallet: updatedWallet };
-    });
+    return this.once(
+      input.clientRequestId,
+      async (clientRequestId) => {
+        const operation = await this.prisma.yastasOperation.findUnique({ where: { clientRequestId } });
+        return operation && { operation, wallet: await this.getWalletOrThrow(operation.locationId) };
+      },
+      ({ operation }) =>
+        operation.locationId === input.locationId && operation.faceAmount.eq(faceAmount) &&
+        (operation.yastasReceiptRef ?? null) === (input.yastasReceiptRef ?? null),
+      async () => {
+        const wallet = await this.getWalletOrThrow(input.locationId);
+        return this.prisma.$transaction(async (tx) => {
+          const operation = await tx.yastasOperation.create({
+            data: {
+              employeeId: input.employeeId,
+              locationId: input.locationId,
+              direction: YastasOperationDirection.OUT,
+              faceAmount,
+              yastasReceiptRef: input.yastasReceiptRef,
+              clientRequestId: input.clientRequestId || null, // "" is no id
+            },
+          });
+          await tx.walletMovement.create({
+            data: {
+              walletId: wallet.id,
+              type: WalletMovementType.OPERATION_CREDIT,
+              amount: faceAmount,
+              relatedOperationId: operation.id,
+              createdBy: input.employeeId,
+            },
+          });
+          const updatedWallet = await tx.yastasWallet.update({
+            where: { id: wallet.id },
+            data: { balance: { increment: faceAmount } },
+          });
+          return { operation, wallet: updatedWallet };
+        });
+      },
+    );
   }
 
   // --------------------------------------------------------------------------
@@ -125,6 +225,7 @@ export class YastasService {
     toLocationId: string;
     amount: number;
     createdBy: string;
+    clientRequestId?: string;
   }) {
     if (input.fromLocationId === input.toLocationId) {
       throw new HttpException(
@@ -139,48 +240,61 @@ export class YastasService {
       );
     }
 
-    const [fromWallet, toWallet] = await Promise.all([
-      this.getWalletOrThrow(input.fromLocationId),
-      this.getWalletOrThrow(input.toLocationId),
-    ]);
     const amount = new Prisma.Decimal(input.amount);
 
-    if (fromWallet.balance.lt(amount)) {
-      throw new HttpException(
-        { success: false, message: 'No hay saldo suficiente en la sucursal de origen' },
-        HttpStatus.BAD_REQUEST,
-      );
-    }
-
-    return this.prisma.$transaction(async (tx) => {
-      const transfer = await tx.yastasWalletTransfer.create({
-        data: {
-          fromLocationId: input.fromLocationId,
-          toLocationId: input.toLocationId,
-          amount,
-          createdBy: input.createdBy,
-        },
-      });
-      await tx.walletMovement.create({
-        data: {
-          walletId: fromWallet.id,
-          type: WalletMovementType.TRANSFER_OUT,
-          amount: amount.neg(),
-          relatedTransferId: transfer.id,
-        },
-      });
-      await tx.walletMovement.create({
-        data: {
-          walletId: toWallet.id,
-          type: WalletMovementType.TRANSFER_IN,
-          amount,
-          relatedTransferId: transfer.id,
-        },
-      });
-      await tx.yastasWallet.update({ where: { id: fromWallet.id }, data: { balance: { decrement: amount } } });
-      await tx.yastasWallet.update({ where: { id: toWallet.id }, data: { balance: { increment: amount } } });
-      return transfer;
-    });
+    return this.once(
+      input.clientRequestId,
+      (clientRequestId) => this.prisma.yastasWalletTransfer.findUnique({ where: { clientRequestId } }),
+      (done) => done.fromLocationId === input.fromLocationId && done.toLocationId === input.toLocationId && done.amount.eq(amount),
+      async () => {
+        const [fromWallet, toWallet] = await Promise.all([
+          this.getWalletOrThrow(input.fromLocationId),
+          this.getWalletOrThrow(input.toLocationId),
+        ]);
+        return this.prisma.$transaction(async (tx) => {
+          const transfer = await tx.yastasWalletTransfer.create({
+            data: {
+              fromLocationId: input.fromLocationId,
+              toLocationId: input.toLocationId,
+              amount,
+              createdBy: input.createdBy,
+              clientRequestId: input.clientRequestId || null, // "" is no id
+            },
+          });
+          // The balance is checked by the write itself, so two transfers can't both spend it.
+          const { count } = await tx.yastasWallet.updateMany({
+            where: { id: fromWallet.id, balance: { gte: amount } },
+            data: { balance: { decrement: amount } },
+          });
+          if (count === 0) {
+            throw new HttpException(
+              { success: false, message: 'No hay saldo suficiente en la sucursal de origen' },
+              HttpStatus.BAD_REQUEST,
+            );
+          }
+          await tx.yastasWallet.update({ where: { id: toWallet.id }, data: { balance: { increment: amount } } });
+          await tx.walletMovement.create({
+            data: {
+              walletId: fromWallet.id,
+              type: WalletMovementType.TRANSFER_OUT,
+              amount: amount.neg(),
+              relatedTransferId: transfer.id,
+              createdBy: input.createdBy,
+            },
+          });
+          await tx.walletMovement.create({
+            data: {
+              walletId: toWallet.id,
+              type: WalletMovementType.TRANSFER_IN,
+              amount,
+              relatedTransferId: transfer.id,
+              createdBy: input.createdBy,
+            },
+          });
+          return transfer;
+        });
+      },
+    );
   }
 
   // --------------------------------------------------------------------------
@@ -193,17 +307,29 @@ export class YastasService {
     amountEarned: number;
     notes?: string;
     createdBy?: string;
+    clientRequestId?: string;
   }) {
-    return this.prisma.yastasSettlement.create({
-      data: {
-        locationId: input.locationId,
-        periodStart: input.periodStart,
-        periodEnd: input.periodEnd,
-        amountEarned: new Prisma.Decimal(input.amountEarned),
-        notes: input.notes,
-        createdBy: input.createdBy,
-      },
-    });
+    const amountEarned = new Prisma.Decimal(input.amountEarned);
+    return this.once(
+      input.clientRequestId,
+      (clientRequestId) => this.prisma.yastasSettlement.findUnique({ where: { clientRequestId } }),
+      (done) =>
+        done.locationId === input.locationId && done.amountEarned.eq(amountEarned) &&
+        done.periodStart.getTime() === input.periodStart.getTime() && done.periodEnd.getTime() === input.periodEnd.getTime() &&
+        (done.notes ?? null) === (input.notes ?? null),
+      () =>
+        this.prisma.yastasSettlement.create({
+          data: {
+            locationId: input.locationId,
+            periodStart: input.periodStart,
+            periodEnd: input.periodEnd,
+            amountEarned,
+            notes: input.notes,
+            createdBy: input.createdBy,
+            clientRequestId: input.clientRequestId || null, // "" is no id
+          },
+        }),
+    );
   }
 
   async updateSettlement(

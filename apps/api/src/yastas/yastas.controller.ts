@@ -20,9 +20,16 @@ import { AuthGuard, LocationGuard, Roles, assertLocationAccess, scopedLocationId
 // ============================================================================
 
 interface RecordOutOperationDto {
+  clientRequestId?: string;
   locationId: string;
   faceAmount: number;
   yastasReceiptRef?: string;
+}
+
+interface RecordLoadDto {
+  locationId: string;
+  amount: number;
+  clientRequestId?: string;
 }
 
 interface SetOpeningBalanceDto {
@@ -30,12 +37,14 @@ interface SetOpeningBalanceDto {
 }
 
 interface CreateWalletTransferDto {
+  clientRequestId?: string;
   fromLocationId: string;
   toLocationId: string;
   amount: number;
 }
 
 interface CreateSettlementDto {
+  clientRequestId?: string;
   locationId: string;
   periodStart: string;
   periodEnd: string;
@@ -78,6 +87,7 @@ export class YastasController {
       employeeId: currentEmployee.id,
       faceAmount: body.faceAmount,
       yastasReceiptRef: body.yastasReceiptRef,
+      clientRequestId: body.clientRequestId,
     });
 
     return { success: true, data: result };
@@ -105,9 +115,32 @@ export class YastasController {
       toLocationId: body.toLocationId,
       amount: body.amount,
       createdBy: currentEmployee.id,
+      clientRequestId: body.clientRequestId,
     });
 
     return { success: true, data: transfer };
+  }
+
+  // --------------------------------------------------------------------------
+  // Top-up (float added at Yastás) — LocationGuard checks access and role there.
+  // --------------------------------------------------------------------------
+  @Post('wallet-loads')
+  @Roles('OWNER', 'MANAGER', 'ACCOUNTANT')
+  async recordLoad(@Body() body: RecordLoadDto, @Req() req: GuardedRequest) {
+    if (!body.locationId || body.amount === undefined) {
+      throw new HttpException(
+        { success: false, message: 'Missing required fields: locationId, amount' },
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+    const load = await this.yastasService.recordLoad({
+      locationId: body.locationId,
+      amount: body.amount,
+      createdBy: req.employee.id,
+      clientRequestId: body.clientRequestId,
+    });
+
+    return { success: true, data: load };
   }
 
   // --------------------------------------------------------------------------
@@ -135,6 +168,7 @@ export class YastasController {
       amountEarned: body.amountEarned,
       notes: body.notes,
       createdBy: currentEmployee.id,
+      clientRequestId: body.clientRequestId,
     });
 
     return { success: true, data: settlement };
@@ -180,6 +214,12 @@ export class YastasController {
   async getWallet(@Param('locationId') locationId: string) {
     const wallet = await this.yastasService.getWallet(locationId);
     return { success: true, data: wallet };
+  }
+
+  @Get('wallets/:locationId/movements')
+  async listMovements(@Param('locationId') locationId: string) {
+    const movements = await this.yastasService.listMovements(locationId);
+    return { success: true, count: movements.length, data: movements };
   }
 
   @Get('operations')

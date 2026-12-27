@@ -32,6 +32,14 @@ export type YastasWallet = {
   updatedAt: string;
 };
 
+export type YastasMovement = {
+  id: string;
+  type: "OPENING_BALANCE" | "LOAD" | "OPERATION_DEBIT" | "OPERATION_CREDIT" | "TRANSFER_OUT" | "TRANSFER_IN";
+  amount: string;
+  createdAt: string;
+  transfer: { fromLocationId: string; toLocationId: string } | null;
+};
+
 export type YastasOperation = {
   id: string;
   employeeId: string;
