@@ -1297,6 +1297,7 @@ model YastasOperation {
   faceAmount       Decimal // amount entered at POS or manual entry — NOT revenue
   occurredAt       DateTime                 @default(now())
   createdAt        DateTime                 @default(now())
+  clientRequestId String? @unique // one per send, so a resend records once
 
   employee  Employee         @relation(fields: [employeeId], references: [id])
   location  Location         @relation(fields: [locationId], references: [id])
@@ -1326,6 +1327,8 @@ model WalletMovement {
   relatedOperationId String? // set for OPERATION_DEBIT/OPERATION_CREDIT
   relatedTransferId  String? // set for TRANSFER_OUT/TRANSFER_IN
   createdAt          DateTime           @default(now())
+  clientRequestId String? @unique // one per send, so a resend records once
+  createdBy       String? // Employee ID who made it, plain audit string; null for sales and opening balances
 
   wallet    YastasWallet          @relation(fields: [walletId], references: [id])
   operation YastasOperation?      @relation(fields: [relatedOperationId], references: [id])
@@ -1348,6 +1351,7 @@ model YastasSettlement {
   notes        String?
   createdBy    String? // Employee ID, plain audit string per house convention — not an FK
   createdAt    DateTime               @default(now())
+  clientRequestId String? @unique // one per send, so a resend records once
 
   location Location @relation(fields: [locationId], references: [id])
 
@@ -1363,6 +1367,7 @@ model YastasWalletTransfer {
   amount         Decimal
   initiatedAt    DateTime @default(now())
   createdBy      String // Employee ID — real FK; role-gated action needs a reliable actor
+  clientRequestId String? @unique // one per send, so a resend records once
 
   fromLocation Location         @relation("YastasTransferFrom", fields: [fromLocationId], references: [id])
   toLocation   Location         @relation("YastasTransferTo", fields: [toLocationId], references: [id])

@@ -4,7 +4,7 @@ import { apiFetch, ApiError } from "../../lib/apiFetch";
 import { useLocations } from "../../lib/useLocations";
 import { useAuth } from "../../lib/auth/AuthContext";
 import { isOwner } from "../../lib/auth/types";
-import type { Employee, YastasOperation, YastasSettlement, YastasWallet } from "../../lib/ops/types";
+import type { Employee, YastasMovement, YastasOperation, YastasSettlement, YastasWallet } from "../../lib/ops/types";
 
 const inputClass =
   "w-full rounded-sm border border-(--color-border-standard) bg-(--color-surface-inset) px-3 py-2 text-sm text-(--color-ink) focus:border-(--color-accent) focus:outline-none";
@@ -97,7 +97,7 @@ function WalletCard({
       <div>
         <h2 className="text-sm font-semibold text-(--color-ink)">Saldo Yastás (float)</h2>
         <p className="mt-1 text-xs text-(--color-ink-tertiary)">
-          Balance de la cuenta Yastás de esta ubicación — se actualiza solo con operaciones IN/OUT y transferencias.
+          Balance de la cuenta Yastás de esta ubicación — cambia con operaciones IN/OUT, recargas y transferencias.
         </p>
       </div>
 
@@ -111,6 +111,14 @@ function WalletCard({
           <p className="mt-1 text-xs text-(--color-ink-tertiary)">
             Actualizado {new Date(wallet.updatedAt).toLocaleString()}
           </p>
+          {parseFloat(wallet.balance) < 0 && (
+            <p className="mt-2 text-sm text-(--color-warning)">Saldo negativo: puede faltar registrar una recarga.</p>
+          )}
+          {["OWNER", "MANAGER", "ACCOUNTANT"].includes(user?.currentLocation?.role ?? "") && (
+            <div className="mt-4">
+              <TopUpForm key={locationId} locationId={locationId} onChanged={onChanged} />
+            </div>
+          )}
         </div>
       ) : notSeeded ? (
         !isOwner(user) ? (
@@ -145,10 +153,115 @@ function WalletCard({
   );
 }
 
+/** Float added at Yastás — OWNER/MANAGER/ACCOUNTANT only. */
+function TopUpForm({ locationId, onChanged }: { locationId: string; onChanged: () => void }) {
+  const [amount, setAmount] = useState("");
+  const [requestId, setRequestId] = useState(() => crypto.randomUUID());
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleSubmit = async () => {
+    setError(null);
+    const amountNum = parseFloat(amount);
+    if (isNaN(amountNum) || amountNum <= 0) {
+      setError("Indica el monto de la recarga");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await apiFetch(`/yastas/wallet-loads`, {
+        method: "POST",
+        body: JSON.stringify({ locationId, amount: amountNum, clientRequestId: requestId }),
+      });
+      setRequestId(crypto.randomUUID());
+      setAmount("");
+      onChanged();
+    } catch (err) {
+      // 409: an earlier send was recorded after all — show it and start a new request.
+      if (err instanceof ApiError && err.status === 409) {
+        setRequestId(crypto.randomUUID());
+        onChanged();
+      }
+      setError(err instanceof ApiError ? err.message : "No se pudo registrar la recarga");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      {error && <ErrorBanner message={error} />}
+      <div>
+        <label htmlFor="yastas-load" className={labelClass}>Monto de la recarga</label>
+        <input
+          id="yastas-load"
+          value={amount}
+          onChange={e => setAmount(e.target.value)}
+          type="number"
+          min={0}
+          step="0.01"
+          placeholder="0.00"
+          className={inputClass}
+        />
+      </div>
+      <button onClick={handleSubmit} disabled={submitting} className={buttonClass}>
+        {submitting ? "Registrando…" : "Registrar recarga"}
+      </button>
+    </div>
+  );
+}
+
+const MOVEMENT_LABELS = {
+  OPENING_BALANCE: "Saldo inicial",
+  LOAD: "Recarga",
+  OPERATION_DEBIT: "Operación IN",
+  OPERATION_CREDIT: "Retiro (OUT)",
+  TRANSFER_OUT: "Enviado a",
+  TRANSFER_IN: "Recibido de",
+} as const;
+
+/** Everything that changed the store's balance. */
+function MovementsCard({ locationId, refreshKey }: { locationId: string; refreshKey: number }) {
+  const { locations } = useLocations();
+  const [movements, setMovements] = useState<YastasMovement[]>([]);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setError(null);
+    apiFetch<{ data: YastasMovement[] }>(`/yastas/wallets/${locationId}/movements`)
+      .then(body => setMovements(body.data))
+      .catch((err: unknown) => setError(err instanceof ApiError ? err.message : "No se pudieron cargar los movimientos"));
+  }, [locationId, refreshKey]);
+
+  const nameOf = (id?: string) => locations.find(l => l.id === id)?.name ?? "otra sucursal";
+  const columns: Column<YastasMovement>[] = [
+    {
+      key: "type",
+      header: "Movimiento",
+      render: (_, m) => {
+        const label = MOVEMENT_LABELS[m.type];
+        if (!m.transfer) return label;
+        return `${label} ${nameOf(m.type === "TRANSFER_IN" ? m.transfer.fromLocationId : m.transfer.toLocationId)}`;
+      },
+    },
+    { key: "amount", header: "Monto", align: "right", render: v => `$${parseFloat(v as string).toFixed(2)}` },
+    { key: "createdAt", header: "Fecha", render: v => new Date(v as string).toLocaleString() },
+  ];
+
+  return (
+    <div className={cardClass}>
+      <h2 className="text-sm font-semibold text-(--color-ink)">Movimientos del saldo</h2>
+      {error && <ErrorBanner message={error} />}
+      <Table data={movements} columns={columns} keyExtractor={m => m.id} emptyMessage="Sin movimientos." />
+    </div>
+  );
+}
+
 /** Manual OUT-operation entry — cash handed to the client, never touches Square. */
 function OutOperationCard({ locationId, onChanged }: { locationId: string; onChanged: () => void }) {
   const [faceAmount, setFaceAmount] = useState("");
   const [receiptRef, setReceiptRef] = useState("");
+  const [requestId, setRequestId] = useState(() => crypto.randomUUID());
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -169,13 +282,19 @@ function OutOperationCard({ locationId, onChanged }: { locationId: string; onCha
           locationId,
           faceAmount: amountNum,
           yastasReceiptRef: receiptRef.trim() || undefined,
+          clientRequestId: requestId,
         }),
       });
+      setRequestId(crypto.randomUUID());
       setSuccessMessage(`Retiro de $${amountNum.toFixed(2)} registrado.`);
       setFaceAmount("");
       setReceiptRef("");
       onChanged();
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setRequestId(crypto.randomUUID());
+        onChanged();
+      }
       setError(err instanceof ApiError ? err.message : "No se pudo registrar el retiro");
     } finally {
       setSubmitting(false);
@@ -223,6 +342,7 @@ function WalletTransferCard({ locationId, onChanged }: { locationId: string; onC
   const { user } = useAuth();
   const { locations } = useLocations();
   const [toLocationId, setToLocationId] = useState("");
+  const [requestId, setRequestId] = useState(() => crypto.randomUUID());
   const [amount, setAmount] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -248,14 +368,19 @@ function WalletTransferCard({ locationId, onChanged }: { locationId: string; onC
     try {
       await apiFetch(`/yastas/wallet-transfers`, {
         method: "POST",
-        body: JSON.stringify({ fromLocationId: locationId, toLocationId, amount: amountNum }),
+        body: JSON.stringify({ fromLocationId: locationId, toLocationId, amount: amountNum, clientRequestId: requestId }),
       });
+      setRequestId(crypto.randomUUID());
       const destName = locations.find(l => l.id === toLocationId)?.name ?? toLocationId;
       setSuccessMessage(`Se transfirieron $${amountNum.toFixed(2)} a ${destName}.`);
       setAmount("");
       setToLocationId("");
       onChanged();
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setRequestId(crypto.randomUUID());
+        onChanged();
+      }
       setError(err instanceof ApiError ? err.message : "No se pudo transferir");
     } finally {
       setSubmitting(false);
@@ -323,6 +448,7 @@ function SettlementsCard({ locationId, refreshKey, onChanged }: { locationId: st
   const [listError, setListError] = useState<string | null>(null);
 
   const [periodStart, setPeriodStart] = useState("");
+  const [requestId, setRequestId] = useState(() => crypto.randomUUID());
   const [periodEnd, setPeriodEnd] = useState("");
   const [amountEarned, setAmountEarned] = useState("");
   const [notes, setNotes] = useState("");
@@ -369,8 +495,10 @@ function SettlementsCard({ locationId, refreshKey, onChanged }: { locationId: st
           periodEnd,
           amountEarned: amountNum,
           notes: notes.trim() || undefined,
+          clientRequestId: requestId,
         }),
       });
+      setRequestId(crypto.randomUUID());
       setSuccessMessage(`Liquidación de $${amountNum.toFixed(2)} registrada.`);
       setPeriodStart("");
       setPeriodEnd("");
@@ -379,6 +507,10 @@ function SettlementsCard({ locationId, refreshKey, onChanged }: { locationId: st
       load();
       onChanged();
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setRequestId(crypto.randomUUID());
+        load();
+      }
       setFormError(err instanceof ApiError ? err.message : "No se pudo registrar la liquidación");
     } finally {
       setSubmitting(false);
@@ -597,6 +729,7 @@ export function YastasScreen() {
           <OutOperationCard locationId={locationId} onChanged={bumpRefresh} />
           <WalletTransferCard locationId={locationId} onChanged={bumpRefresh} />
           <SettlementsCard locationId={locationId} refreshKey={refreshKey} onChanged={bumpRefresh} />
+          <MovementsCard key={locationId} locationId={locationId} refreshKey={refreshKey} />
           <OperationsHistoryCard locationId={locationId} refreshKey={refreshKey} />
         </>
       )}
