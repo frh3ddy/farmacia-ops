@@ -210,7 +210,7 @@ export class AuthController {
       );
     }
 
-    const devices = await this.authService.getActiveDevicesForOwner(employee.id, targetLocationId);
+    const devices = await this.authService.getActiveDevicesForOwner(employee.id, targetLocationId, req.session?.deviceToken);
 
     return {
       success: true,
@@ -223,6 +223,7 @@ export class AuthController {
         lastActiveAt: d.lastActiveAt,
         activatedAt: d.activatedAt,
         pinLocked: d.pinLocked,
+        isCurrent: d.isCurrent,
       })),
     };
   }

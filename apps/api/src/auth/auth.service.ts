@@ -691,16 +691,21 @@ export class AuthService {
   // Get Active Devices
   // --------------------------------------------------------------------------
 
-  async getActiveDevices(locationId: string) {
+  /** `sessionDevice`: the asking session's stored device hash, to mark that device. */
+  async getActiveDevices(locationId: string, sessionDevice?: string | null) {
     const devices = await this.prisma.device.findMany({
       where: {
         locationId,
         isActive: true,
       },
-      omit: { deviceToken: true },
       orderBy: { lastActiveAt: 'desc' },
     });
-    return devices.map((d) => ({ ...d, pinLocked: this.isLoginLocked(pinLockoutKey(d.id)) }));
+    // The stored hash is compared here and never sent.
+    return devices.map(({ deviceToken, ...d }) => ({
+      ...d,
+      pinLocked: this.isLoginLocked(pinLockoutKey(d.id)),
+      isCurrent: !!sessionDevice && deviceToken === sessionDevice,
+    }));
   }
 
   /** Lets an owner clear a device's wrong-PIN lockout before its 15 minutes run out. */
@@ -716,9 +721,9 @@ export class AuthService {
     return { success: true };
   }
 
-  async getActiveDevicesForOwner(employeeId: string, locationId: string) {
+  async getActiveDevicesForOwner(employeeId: string, locationId: string, sessionDevice?: string | null) {
     await this.assertOwnerForLocation(employeeId, locationId);
-    return this.getActiveDevices(locationId);
+    return this.getActiveDevices(locationId, sessionDevice);
   }
 
   // --------------------------------------------------------------------------
