@@ -26,17 +26,18 @@ const initialLotNumber = (batchNumber?: string) => batchNumber?.trim().slice(0, 
 // Square merchant is configured with USD
 const CURRENCY = 'USD';
 
-/** A product as a cashier sees it: stock and selling price, nothing the pharmacy paid. */
+/** A product as a cashier sees it: stock and selling price, nothing the pharmacy paid (descriptions can hold typed-in costs). */
 export function withoutCosts<
   T extends {
     averageCost?: unknown;
+    squareDescription?: unknown;
     priceSince?: unknown; // only for the cost warning ("same price, cost went up")
     catalogMappings?: { priceChangedAt?: unknown }[];
     inventories?: { unitCost?: unknown; costSource?: unknown }[];
     receivings?: { unitCost?: unknown; totalCost?: unknown }[];
   },
 >(product: T) {
-  const { averageCost, priceSince, catalogMappings, inventories, receivings, ...rest } = product;
+  const { averageCost, squareDescription, priceSince, catalogMappings, inventories, receivings, ...rest } = product;
   return {
     ...rest,
     ...(catalogMappings && { catalogMappings: catalogMappings.map(({ priceChangedAt, ...mapping }) => mapping) }),
