@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 import { AuthGuard, LocationGuard, Roles, scopedLocationId, GuardedRequest, isCashierAt } from '../auth/guards/auth.guard';
 import { InventoryAgingService } from './inventory-aging.service';
+import { STALLED_GROUPS, StalledGroup } from './stalled';
 
 /**
  * The expiring products as a cashier sees them: what expires, how many units and
@@ -275,6 +276,28 @@ export class InventoryAgingController {
         HttpStatus.INTERNAL_SERVER_ERROR,
       );
     }
+  }
+
+  /** "Dinero detenido": totals over everything, and each group's first items or one group's page. */
+  @Get('stalled')
+  async getStalled(
+    @Req() req: GuardedRequest,
+    @Query('locationId') locationId?: string,
+    @Query('group') group?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    const store = scopedLocationId(req, locationId?.trim() || undefined);
+    if (!store) throw new HttpException({ success: false, message: 'Elige una sucursal' }, HttpStatus.BAD_REQUEST);
+    if (group && !(STALLED_GROUPS as readonly string[]).includes(group)) {
+      throw new HttpException({ success: false, message: `Grupo desconocido: ${group}` }, HttpStatus.BAD_REQUEST);
+    }
+    const whole = (value: string | undefined, fallback: number) => (/^\d+$/.test(value ?? '') ? Number(value) : fallback);
+    return this.inventoryAgingService.stalled(store, {
+      group: (group || undefined) as StalledGroup | undefined,
+      limit: Math.min(whole(limit, 50) || 50, 200),
+      offset: whole(offset, 0),
+    });
   }
 
   @Get('signals')
