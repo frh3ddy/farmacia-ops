@@ -282,3 +282,57 @@ describe('ExpenseController accountant scope', () => {
     });
   });
 });
+
+describe('ExpenseController.updateExpense() on payroll', () => {
+  const as = (role: string) => ({
+    employee: { id: 'e1' },
+    currentLocation: { role, locationId: 'centro' },
+    accessibleLocations: [{ locationId: 'centro', role, isActive: true }],
+  }) as any; // fixture: only the fields the controller reads
+  const code = (promise: Promise<unknown>) => promise.then(() => 'done', (e: any) => `${e.getStatus()} ${e.response?.code}`);
+
+  /** Updates an expense of `type` at Centro with `body` as `role`. */
+  const update = async (role: string, type: string, body: Record<string, unknown>) => {
+    const { service, controller } = setup('centro');
+    service.getExpense.mockResolvedValue({ ...expenseAt('centro'), type });
+    return code(controller.updateExpense('x1', body as any, as(role)));
+  };
+  const refused = '403 PAYROLL_OWNER_ONLY';
+
+  test('a manager', async () => {
+    assert({
+      given: 'a manager marking a payroll payment paid',
+      should: 'allow it',
+      actual: await update('MANAGER', 'PAYROLL', { isPaid: true }),
+      expected: 'done',
+    });
+    assert({
+      given: 'a manager changing anything else of it, alone or beside isPaid, or its type',
+      should: 'refuse each, un-marking included',
+      actual: [
+        await update('MANAGER', 'PAYROLL', { amount: 1 }),
+        await update('MANAGER', 'PAYROLL', { isPaid: true, date: '2026-12-01' }),
+        await update('MANAGER', 'PAYROLL', { type: 'OTHER' }),
+        await update('MANAGER', 'PAYROLL', { notes: 'x' }),
+        await update('MANAGER', 'PAYROLL', { isPaid: false }),
+        await update('MANAGER', 'PAYROLL', {}),
+      ],
+      expected: Array(6).fill(refused),
+    });
+    assert({
+      given: 'a manager turning another expense into payroll, then editing another expense',
+      should: 'refuse the first only',
+      actual: [await update('MANAGER', 'RENT', { type: 'PAYROLL' }), await update('MANAGER', 'RENT', { amount: 1, type: 'RENT' })],
+      expected: [refused, 'done'],
+    });
+  });
+
+  test('owner and accountant', async () => {
+    assert({
+      given: 'an owner and an accountant changing a payroll amount',
+      should: 'allow both',
+      actual: [await update('OWNER', 'PAYROLL', { amount: 1 }), await update('ACCOUNTANT', 'PAYROLL', { amount: 1 })],
+      expected: ['done', 'done'],
+    });
+  });
+});
