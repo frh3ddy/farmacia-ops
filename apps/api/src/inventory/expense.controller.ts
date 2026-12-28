@@ -1,5 +1,6 @@
 import {
   Controller,
+  ForbiddenException,
   Get,
   Post,
   Put,
@@ -16,7 +17,7 @@ import { ExpenseService } from './expense.service';
 import { LaborService } from '../labor/labor.service';
 import { parseDateParam } from './business-date';
 import { ExpenseType } from '@prisma/client';
-import { AuthGuard, LocationGuard, Roles, scopedLocationId, reportLocationId, Public, assertLocationAccess, GuardedRequest, RoleGuardedRequest } from '../auth/guards/auth.guard';
+import { AuthGuard, LocationGuard, Roles, scopedLocationId, reportLocationId, Public, assertLocationAccess, GuardedRequest, RoleGuardedRequest, roleAt } from '../auth/guards/auth.guard';
 
 /** A 400 naming the valid types unless `type` is one of them. */
 function assertExpenseType(type: unknown): void {
@@ -46,6 +47,21 @@ export function assertGeneralAccess(req: GuardedRequest): void {
 function assertExpenseAccess(req: GuardedRequest, locationId: string | null): void {
   if (locationId === null) assertGeneralAccess(req);
   else assertLocationAccess(req, locationId);
+}
+
+/**
+ * Payroll is the owner's and the accountant's to change (Fredy, 2026-12-28):
+ * a manager may only mark a payment paid (not unmark it), and may not turn an
+ * expense into payroll or out of it.
+ */
+function assertPayrollUpdate(req: GuardedRequest, expense: { type: string; locationId: string | null }, body: object): void {
+  const role = roleAt(req, expense.locationId ?? undefined);
+  if (role !== 'MANAGER') return;
+  const fields = body as { type?: unknown; isPaid?: unknown };
+  const message = expense.type === 'PAYROLL'
+    ? (Object.keys(body).join() !== 'isPaid' || fields.isPaid !== true) && 'En un pago de nómina solo puedes marcarlo como pagado'
+    : fields.type === 'PAYROLL' && 'Solo el dueño o el contador pueden convertir un gasto en nómina';
+  if (message) throw new ForbiddenException({ success: false, code: 'PAYROLL_OWNER_ONLY', message });
 }
 
 /** scope=general: only general expenses (null); otherwise the usual store scope. */
@@ -286,7 +302,9 @@ export class ExpenseController {
   @Put(':id')
   @Roles('OWNER', 'MANAGER', 'ACCOUNTANT')
   async updateExpense(@Param('id') id: string, @Body() body: Partial<CreateExpenseDto>, @Req() req: GuardedRequest) {
-    assertExpenseAccess(req, (await this.expenseService.getExpense(id)).locationId);
+    const existing = await this.expenseService.getExpense(id);
+    assertExpenseAccess(req, existing.locationId);
+    assertPayrollUpdate(req, existing, body);
     if (body.type !== undefined) assertExpenseType(body.type);
     const expense = await this.expenseService.updateExpense(id, {
       type: body.type,
