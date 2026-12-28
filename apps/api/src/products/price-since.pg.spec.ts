@@ -97,7 +97,7 @@ describe('priceSince', () => {
 
   test('the whole product list', async () => {
     await priced(OLD);
-    const { data } = await new DataController(prisma).getProducts();
+    const { data } = await new DataController(prisma).getProducts({ currentLocation: { role: 'CASHIER' } } as any);
     assert({
       given: 'the list cashiers also read',
       should: 'carry no price date on any link',
