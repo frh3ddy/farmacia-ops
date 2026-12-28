@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Table, type Column } from "../../components/ui/Table";
 import { RiskBadge } from "../../components/ui/RiskBadge";
 import { LocationPicker } from "../../components/ui/LocationPicker";
+import { StalledStock } from "./StalledStock";
 import { apiFetch, ApiError } from "../../lib/apiFetch";
 import type {
   ActionableSignal,
@@ -20,9 +21,20 @@ const VIEWS = [
   { id: "locations", label: "Locations" },
   { id: "categories", label: "Categories" },
   { id: "signals", label: "Actionable signals" },
+  { id: "stalled", label: "Dinero detenido" },
 ] as const;
 
 type ViewId = (typeof VIEWS)[number]["id"];
+
+const SEVERITY_ORDER: Record<RiskLevel, number> = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
+
+/** One list from a request per type, in the order and length the server gives a single one. */
+export function mergeSignals(lists: ActionableSignal[][], limit: number): ActionableSignal[] {
+  return lists
+    .flat()
+    .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || (b.cashAtRisk ?? 0) - (a.cashAtRisk ?? 0))
+    .slice(0, limit);
+}
 
 function BucketList({ buckets, valueKind }: { buckets: BucketDistribution[]; valueKind: "percent" | "cash" }) {
   return (
@@ -87,13 +99,16 @@ export function InventoryAgingScreen() {
       request = apiFetch<{ categories: CategoryAging[] }>(`/inventory/aging/category?${params}`).then(body =>
         setCategories(body.categories)
       );
-    } else {
+    } else if (view === "signals") {
       if (severity) params.append("severity", severity);
-      if (signalType) params.append("type", signalType);
       if (limit.trim()) params.append("limit", limit.trim());
-      request = apiFetch<{ signals: ActionableSignal[] }>(`/inventory/aging/signals?${params}`).then(body =>
-        setSignals(body.signals)
-      );
+      // AT_RISK goes by stock age; "Dinero detenido" replaces it here.
+      const types = signalType ? [signalType] : ["SLOW_MOVING_EXPENSIVE", "OVERSTOCKED_CATEGORY"];
+      request = Promise.all(
+        types.map(type => apiFetch<{ signals: ActionableSignal[] }>(`/inventory/aging/signals?${params}&type=${type}`)),
+      ).then(bodies => setSignals(mergeSignals(bodies.map(body => body.signals), Number(limit) || 50)));
+    } else {
+      request = Promise.resolve(); // the stalled view loads itself
     }
 
     request
@@ -254,7 +269,6 @@ export function InventoryAgingScreen() {
             <Field label="Type">
               <select value={signalType} onChange={e => setSignalType(e.target.value as SignalType | "")} className={inputClass}>
                 <option value="">All</option>
-                <option value="AT_RISK">At risk</option>
                 <option value="SLOW_MOVING_EXPENSIVE">Slow moving expensive</option>
                 <option value="OVERSTOCKED_CATEGORY">Overstocked category</option>
               </select>
@@ -304,6 +318,7 @@ export function InventoryAgingScreen() {
           {view === "categories" && (
             <Table data={categories} columns={categoryColumns} keyExtractor={c => c.categoryId} emptyMessage="No data available." />
           )}
+          {view === "stalled" && <StalledStock locationId={locationId} />}
           {view === "signals" && (
             <Table data={signals} columns={signalColumns} keyExtractor={(s, i) => `${s.entityId}-${i}`} emptyMessage="No signals found." />
           )}

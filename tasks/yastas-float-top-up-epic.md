@@ -1,6 +1,6 @@
 # Yastás Float Top-Up Epic
 
-**Status**: ✅ BUILT (not deployed)
+**Status**: ✅ DEPLOYED (2026-12-27, main 26e210f)
 **Goal**: A store's Yastás balance in the app follows the real float, and a negative one is seen
 
 ## Overview

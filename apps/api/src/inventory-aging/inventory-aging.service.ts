@@ -6,6 +6,7 @@ import { daysUntilExpiry as expiryDaysAway, expiryDayStart } from '../inventory/
 // Use Prisma's Decimal type
 const Decimal = Prisma.Decimal;
 type Decimal = Prisma.Decimal;
+import { stalledProductIds, stalledStock } from './stalled';
 
 /**
  * Aging bucket configuration
@@ -184,6 +185,16 @@ export class InventoryAgingService {
   private readonly logger = new Logger(InventoryAgingService.name);
 
   constructor(private readonly prisma: PrismaService) {}
+
+  /** Stock that isn't selling at a store (stalled.ts). */
+  stalled(locationId: string, page: Parameters<typeof stalledStock>[2]) {
+    return stalledStock(this.prisma, locationId, page);
+  }
+
+  /** The products with stalled stock at a store, or at any. */
+  stalledIds(locationId?: string) {
+    return stalledProductIds(this.prisma, locationId);
+  }
 
   // In-memory cache for aging data (keyed by filter hash)
   private agingCache: Map<string, AgingCacheEntry> = new Map();

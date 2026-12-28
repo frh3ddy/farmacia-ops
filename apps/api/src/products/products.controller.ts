@@ -140,13 +140,8 @@ export class ProductsController {
       const expiring = await this.inventoryAgingService.getExpiringProducts(locationId, 90, true);
       return { onlyIds: expiring.map((p) => p.productId) };
     }
-    if (filter === 'atRisk') {
-      const batches = await this.inventoryAgingService.classifyInventoryAging(locationId);
-      const atRisk = this.inventoryAgingService
-        .analyzeProductAging(batches)
-        .filter((p) => p.riskLevel === 'HIGH' || p.riskLevel === 'CRITICAL');
-      return { onlyIds: atRisk.map((p) => p.productId) };
-    }
+    // "Dinero detenido": the same products as GET /inventory/aging/stalled.
+    if (filter === 'atRisk') return { onlyIds: await this.inventoryAgingService.stalledIds(locationId) };
     throw new HttpException({ success: false, message: `Filtro desconocido: ${filter}` }, HttpStatus.BAD_REQUEST);
   }
 
