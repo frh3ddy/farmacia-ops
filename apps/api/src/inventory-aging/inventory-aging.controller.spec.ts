@@ -79,3 +79,21 @@ describe('InventoryAgingController.getExpiringProducts', () => {
     });
   });
 });
+
+describe('InventoryAgingController.getStalled()', () => {
+  const request = { currentLocation: { locationId: 'centro', role: 'MANAGER', isActive: true }, accessibleLocations: [] } as any;
+
+  test('paging and groups', async () => {
+    const stalled = vi.fn().mockResolvedValue({});
+    const controller = new InventoryAgingController({ stalled } as any);
+    await controller.getStalled(request, undefined, 'NO_SALE', '999', '-4');
+    const refused = await controller.getStalled(request, 'centro', 'OLD').catch((e) => e.getStatus());
+
+    assert({
+      given: 'no store, a page too large, a negative offset, then a group that does not exist',
+      should: "read the manager's store within the limits and refuse the group",
+      actual: [stalled.mock.calls, refused],
+      expected: [[['centro', { group: 'NO_SALE', limit: 200, offset: 0 }]], 400],
+    });
+  });
+});

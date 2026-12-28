@@ -10,12 +10,7 @@ function routes(role: string) {
   const service = { getProducts: vi.fn(async () => ({ success: true, data: [] })) };
   const aging = {
     getExpiringProducts: vi.fn(async () => [{ productId: 'p-expiring' }]),
-    classifyInventoryAging: vi.fn(async () => ['batches']),
-    analyzeProductAging: vi.fn(() => [
-      { productId: 'p-critical', riskLevel: 'CRITICAL' },
-      { productId: 'p-low', riskLevel: 'LOW' },
-      { productId: 'p-high', riskLevel: 'HIGH' },
-    ]),
+    stalledIds: vi.fn(async () => ['p-stalled']),
   };
   const controller = new ProductsController(service as any, {} as any, {} as any, {} as any, aging as any, {} as any, {} as any, {} as any, {} as any, {} as any);
   const centro = { locationId: 'centro', role, isActive: true };
@@ -80,9 +75,9 @@ describe('ProductsController.getProducts with a filter', () => {
 
     assert({
       given: 'a manager filtering expiring, then at-risk products',
-      should: "list the aging service's expiring products (within 90 days or expired), then its HIGH and CRITICAL ones",
+      should: "list the aging service's expiring products (within 90 days or expired), then its stalled ones",
       actual: [aging.getExpiringProducts.mock.calls[0], expiring.onlyIds, expiring.filter, atRisk.onlyIds],
-      expected: [['centro', 90, true], ['p-expiring'], undefined, ['p-critical', 'p-high']],
+      expected: [['centro', 90, true], ['p-expiring'], undefined, ['p-stalled']],
     });
   });
 
