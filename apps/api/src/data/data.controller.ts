@@ -1,6 +1,6 @@
-import { Controller, Get, Post, Body, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Body, Req, UseGuards } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { AuthGuard, Roles } from '../auth/guards/auth.guard';
+import { AuthGuard, Roles, GuardedRequest, isCashierAt } from '../auth/guards/auth.guard';
 import { NotInProduction } from '../auth/guards/not-in-production.guard';
 
 @Controller('api')
@@ -59,7 +59,7 @@ export class DataController {
 
   @Get('products')
   @Roles('OWNER', 'MANAGER', 'ACCOUNTANT', 'CASHIER')
-  async getProducts() {
+  async getProducts(@Req() req: GuardedRequest) {
     const products = await this.prisma.product.findMany({
       include: {
         category: true,
@@ -88,7 +88,7 @@ export class DataController {
 
     return {
       success: true,
-      data: productsWithSupplierCount,
+      data: isCashierAt(req) ? productsWithSupplierCount.map(({ squareDescription, ...product }) => product) : productsWithSupplierCount,
       count: productsWithSupplierCount.length,
     };
   }
