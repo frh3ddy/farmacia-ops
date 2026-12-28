@@ -26,7 +26,7 @@ import { addSupplierQuote, clearPreferredSupplier, markPreferredSupplier } from 
 import { ProductBarcodeService, type BarcodeInput } from './product-barcodes';
 import { ProductAttributeService, type Attribute } from './product-attributes';
 import { ProductMedicationLinkService, type DefinitionInput, type LinkInput } from './product-medication-link';
-import { ProductsService, CreateProductInput, UpdatePriceInput, withoutCosts, PRODUCT_LIST_FILTERS, ProductListFilter } from './products.service';
+import { ProductsService, CreateProductInput, UpdatePriceInput, withoutCosts, PRODUCT_LIST_FILTERS, ProductListFilter, PRODUCT_SORTS, ProductSort } from './products.service';
 import { InventoryAgingService } from '../inventory-aging/inventory-aging.service';
 import { CatalogSearchService } from './catalog-search.service';
 import { ReferenceDataService } from './reference-data.service';
@@ -394,8 +394,11 @@ export class ProductsController {
    *   limit       - items per page (default 50, max 200)
    *   search      - optional name/SKU search term
    *
+   * sort=priceAsc|priceDesc|stockAsc|stockDesc orders the whole list before paging (no price last,
+   * ties by name); ignored with a search or filter. The response repeats it only when applied.
+   *
    * Response shape:
-   *   { success, data, count, page, limit, totalCount, totalPages, hasMore }
+   *   { success, data, count, page, limit, totalCount, totalPages, hasMore, sort? }
    */
   @Get()
   @Roles('OWNER', 'MANAGER', 'ACCOUNTANT', 'CASHIER')
@@ -408,7 +411,13 @@ export class ProductsController {
     @Req() req: GuardedRequest,
     @Query('filter') filter?: string,
     @Query() facetQuery?: Record<string, unknown>,
+    @Query('sort') sort?: string,
   ) {
+    if (sort && !(PRODUCT_SORTS as readonly string[]).includes(sort)) {
+      throw new HttpException({ success: false, code: 'INVALID_SORT', message: 'Orden no válido' }, HttpStatus.BAD_REQUEST);
+    }
+    // A search and a chip keep their own order.
+    const applied = sort && !search?.trim() && !filter?.trim() ? (sort as ProductSort) : undefined;
     // Use query param or current location
     const targetLocationId = locationId || req.currentLocation?.locationId;
     const narrowing = await this.listNarrowing(req, targetLocationId, filter?.trim());
@@ -425,8 +434,10 @@ export class ProductsController {
       exact: exact === 'true',
       ...narrowing,
       ...facets,
+      sort: applied,
     });
-    return isCashierAt(req, targetLocationId) ? { ...result, data: result.data.map(withoutCosts) } : result;
+    const response = applied ? { ...result, sort: applied } : result;
+    return isCashierAt(req, targetLocationId) ? { ...response, data: response.data.map(withoutCosts) } : response;
   }
 
   /**

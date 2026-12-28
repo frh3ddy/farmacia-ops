@@ -408,6 +408,9 @@ const FILTER_ORDER: Partial<Record<ProductListFilter, Prisma.Sql>> = {
   lowAlert: Prisma.sql`priority DESC NULLS LAST, "createdAt" DESC, id`,
 };
 
+export const PRODUCT_SORTS = ['priceAsc', 'priceDesc', 'stockAsc', 'stockDesc'] as const;
+export type ProductSort = (typeof PRODUCT_SORTS)[number];
+
 /** Include for a box's suelto at one store; without a store, none (`in: []` matches no row). */
 const looseLinkAt = (locationId: string | undefined) => ({
   where: locationId ? { locationId } : { id: { in: [] as string[] } },
@@ -1888,6 +1891,8 @@ export class ProductsService {
       subcategoryId?: string;
       supplierId?: string;
       attrs?: string[];
+      /** The plain catalog by a row figure; the caller leaves it out with a search or a chip. */
+      sort?: ProductSort;
     },
   ) {
     const page = options?.page ?? 1;
@@ -1957,6 +1962,8 @@ export class ProductsService {
       rankedIds = rankedIds ? rankedIds.filter((id) => keep.has(id)) : narrowIds;
     }
 
+    if (options?.sort) rankedIds = await this.sortedIds(locationId, options.sort);
+
     // The board's facets keep the products that satisfy them, in the order the list already has.
     const selection: FacetSelection = { categoryId: options?.categoryId, subcategoryId: options?.subcategoryId, supplierId: options?.supplierId, attrs: options?.attrs };
     if (!exact && !archived && hasFacets(selection)) {
@@ -2004,7 +2011,7 @@ export class ProductsService {
         medicationDefinition: medications.get(row.medicationDefinitionId ?? '')?.medicationDefinition ?? null,
         generatedName: medications.get(row.medicationDefinitionId ?? '')?.generatedName ?? null,
         looseProductId: looseLinks[0]?.looseProductId ?? null,
-        sellingPrice: mapping ? this.fromCents(Number(mapping.priceCents)) : null,
+        sellingPrice: mapping?.priceCents != null ? this.fromCents(Number(mapping.priceCents)) : null,
         currency: mapping?.currency || CURRENCY,
         totalInventory,
         averageCost,
@@ -2028,6 +2035,40 @@ export class ProductsService {
       // Barcode scanner hint: true if exact SKU matched, false if fell back to contains
       exactMatch,
     };
+  }
+
+  /**
+   * Every listed product at a store ordered by the row's sellingPrice or totalInventory, worked out
+   * the same way as the rows; no price goes last in both directions, ties by name then id.
+   */
+  private async sortedIds(locationId: string | undefined, sort: ProductSort): Promise<string[]> {
+    // ponytail: reads the whole catalog per page (~3,400 products); move to SQL if it gets slow.
+    const rows = await this.prisma.product.findMany({
+      where: { AND: [soldAt(locationId), { isDiscontinued: false }] },
+      select: {
+        id: true,
+        name: true,
+        catalogMappings: { orderBy: { createdAt: 'desc' }, select: { locationId: true, squareVariationId: true, priceCents: true } },
+        inventories: { where: locationId ? { locationId } : {}, select: { quantity: true } },
+      },
+    });
+    const byPrice = sort.startsWith('price');
+    const direction = sort.endsWith('Asc') ? 1 : -1;
+    const value = (row: (typeof rows)[number]) => {
+      if (!byPrice) return row.inventories.reduce((sum, inv) => sum + inv.quantity, 0);
+      const mapping = preferredMapping(row.catalogMappings, locationId);
+      return mapping?.priceCents != null ? Number(mapping.priceCents) : null;
+    };
+    return rows
+      .map((row) => ({ id: row.id, name: row.name, value: value(row) }))
+      .sort(
+        (a, b) =>
+          Number(a.value === null) - Number(b.value === null) ||
+          direction * ((a.value ?? 0) - (b.value ?? 0)) ||
+          a.name.localeCompare(b.name, 'es') ||
+          a.id.localeCompare(b.id),
+      )
+      .map((row) => row.id);
   }
 
   /** The listed products at a store (newest first, or just `within`, in that order) with what the facets read. */
@@ -2438,7 +2479,7 @@ export class ProductsService {
         generatedName: found?.substances.length ? deriveName(found.substances, found.definition.form) : null,
         attributes: attributes.map(({ key, value }) => ({ key, value })),
         looseProductId: looseLinks[0]?.looseProductId ?? null,
-        sellingPrice: mapping ? this.fromCents(Number(mapping.priceCents)) : null,
+        sellingPrice: mapping?.priceCents != null ? this.fromCents(Number(mapping.priceCents)) : null,
         currency: mapping?.currency || CURRENCY,
         priceSince: mapping?.priceChangedAt ?? null,
         totalInventory,
