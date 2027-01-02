@@ -301,14 +301,14 @@ describe('InventoryReportsService expenses in the P&L', () => {
   test('general expenses', async () => {
     const reports = new InventoryReportsService(prisma);
     const { id: locationId } = await prisma.location.create({ data: { squareId: `SQ-${Math.random()}`, name: 'Centro' } });
-    const date = new Date('2027-01-10T12:00:00-06:00');
+    const date = new Date('2099-01-10T12:00:00-06:00');
     await prisma.expense.createMany({
       data: [
         { locationId, type: 'RENT', amount: 500, date },
         { locationId: null, type: 'PROFESSIONAL', amount: 1200, date },
       ],
     });
-    const january = { startDate: new Date('2027-01-01T00:00:00-06:00'), endDate: new Date('2027-01-31T23:59:59.999-06:00') };
+    const january = { startDate: new Date('2099-01-01T00:00:00-06:00'), endDate: new Date('2099-01-31T23:59:59.999-06:00') };
 
     const [store, business] = await Promise.all([
       reports.getProfitAndLossReport({ locationId, ...january }),
