@@ -1,4 +1,4 @@
-import { database, defineRailway, github, project, service, volume } from "railway/iac";
+import { bucket, database, defineRailway, github, project, service, volume } from "railway/iac";
 
 export default defineRailway(() => {
   const farmaciaOps = github("frh3ddy/farmacia-ops", { branch: "main", checkSuites: false, rootDirectory: "." });
@@ -9,13 +9,13 @@ export default defineRailway(() => {
   // No public TCP proxies: the api and worker reach both databases over the
   // private network (*.railway.internal). `null` removes a proxy; leaving the
   // port out or `{}` leaves an existing one in place.
-  const Redis = database("Redis", "redis", { image: "redis:8.2.9", region: "us-west2" });
+  const Redis = database("Redis", "redis", { image: "redis:8.2.9", region: "us-east4-eqdc4a" });
   Redis.deploy = { startCommand: "/bin/sh -c \"rm -rf $RAILWAY_VOLUME_MOUNT_PATH/lost+found/ && exec docker-entrypoint.sh redis-server --requirepass $REDIS_PASSWORD --save 60 1 --dir $RAILWAY_VOLUME_MOUNT_PATH\"" };
   Redis.networking = { privateNetworkEndpoint: "redis", tcpProxies: { "6379": null } };
-  const Postgres = database("Postgres", "postgres", { image: "ghcr.io/railwayapp-templates/postgres-ssl:17", region: "us-west2" });
+  const Postgres = database("Postgres", "postgres", { image: "ghcr.io/railwayapp-templates/postgres-ssl:17", region: "us-east4-eqdc4a" });
   Postgres.networking = { privateNetworkEndpoint: "postgres", tcpProxies: { "5432": null } };
-  const redisVolume = volume("redis-volume", { alerts: { usage: { "100": {}, "80": {}, "95": {} } }, allowOnlineResize: true, region: "us-west2", sizeMB: 500 });
-  const postgresVolume = volume("postgres-volume", { alerts: { usage: { "100": {}, "80": {}, "95": {} } }, allowOnlineResize: true, region: "us-west2", sizeMB: 500 });
+  const redisVolume = volume("redis-volume", { alerts: { usage: { "100": {}, "80": {}, "95": {} } }, allowOnlineResize: true, region: "us-east4-eqdc4a", sizeMB: 500 });
+  const postgresVolume = volume("postgres-volume", { alerts: { usage: { "100": {}, "80": {}, "95": {} } }, allowOnlineResize: true, region: "us-east4-eqdc4a", sizeMB: 750 });
   const api = service("api", {
     source: farmaciaOps,
     // /prisma/**: a schema-only change must still deploy the api, whose
@@ -41,8 +41,20 @@ export default defineRailway(() => {
     networking: { privateNetworkEndpoint: "giving-creation" },
   });
 
+  // Nightly copy of the database, 3:30 am in Mexico City. Keeps 30 days (ops/db-backup/backup.sh).
+  // Its variables are set once on Railway, all as references: PGHOST, PGPORT, PGUSER, PGPASSWORD and PGDATABASE
+  // from Postgres (${{Postgres.PGHOST}}…); S3_ENDPOINT, S3_REGION, S3_BUCKET, S3_ACCESS_KEY_ID and
+  // S3_SECRET_ACCESS_KEY from the bucket (${{db-backups.ENDPOINT}}…).
+  const backups = bucket("db-backups", { region: "iad" });
+  const dbBackup = service("db-backup", {
+    source: github("frh3ddy/farmacia-ops", { branch: "main", checkSuites: false, rootDirectory: "ops/db-backup" }),
+    build: { builder: "DOCKERFILE", dockerfilePath: "Dockerfile", watchPatterns: ["/ops/db-backup/**"] },
+    deploy: { cronSchedule: "30 9 * * *", restartPolicyType: "NEVER" },
+    replicas: { "us-east4-eqdc4a": 1 },
+  });
+
   return project("Farmacia", {
     variables: { managed: false },
-    resources: [api, worker, Redis, Postgres, redisVolume, postgresVolume],
+    resources: [api, worker, dbBackup, backups, Redis, Postgres, redisVolume, postgresVolume],
   });
 });
